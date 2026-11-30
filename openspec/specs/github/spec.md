@@ -30,7 +30,8 @@ For a call through a GitHub App connection, Weir SHALL ask GitHub for a token li
 #### Scenario: Reading checks and merging
 - **WHEN** `github.checks`, then `github.merge_pull_request` or `github.enable_auto_merge`, run
 - **THEN** the first asks to read pull requests, checks, statuses and actions, and nothing it can write with
-- **AND** the second asks also to write contents and pull requests
+- **AND** the second asks to read all that the first reads, actions included, since it reads the pull request the same way
+- **AND** the second asks also to write contents and pull requests, and nothing else
 
 #### Scenario: A read, a second read, then a write
 - **WHEN** two reads of one repository are followed by a commit to it
