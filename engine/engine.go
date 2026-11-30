@@ -57,6 +57,10 @@ type Engine struct {
 	// Files is where files are kept. Nil means there is nowhere to keep them.
 	Files blob.Store
 
+	// MaxArchive is the most an agent's working directory may pack to, in
+	// bytes. Zero means DefaultMaxArchive.
+	MaxArchive int64
+
 	// HandlerExists, when set, lets Publish refuse a definition that names an
 	// unregistered deterministic handler.
 	HandlerExists func(name string) bool

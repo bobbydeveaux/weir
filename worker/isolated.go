@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/bobbydeveaux/weir/agent"
+	"github.com/bobbydeveaux/weir/blob"
 	"github.com/bobbydeveaux/weir/engine"
 	"github.com/bobbydeveaux/weir/internal/archive"
 	"github.com/bobbydeveaux/weir/runner"
@@ -47,10 +49,10 @@ func (w *Worker) isolated(ctx context.Context, work *engine.Work, req runner.Run
 	if w.Model != nil {
 		job.Model = w.Model(req.Tier, req.Model)
 	}
-	var packed *bytes.Buffer
+	dir := ""
 	if req.Workspace != nil || len(req.Files) > 0 {
-		dir, err := os.MkdirTemp("", "weir-agent-")
-		if err != nil {
+		var err error
+		if dir, err = os.MkdirTemp("", "weir-agent-"); err != nil {
 			return runner.RunResult{}, err
 		}
 		defer os.RemoveAll(dir)
@@ -79,25 +81,12 @@ func (w *Worker) isolated(ctx context.Context, work *engine.Work, req runner.Run
 				}
 			}
 		}
-		packed = &bytes.Buffer{}
-		if err := archive.Pack(dir, packed, agent.MaxArchive); err != nil {
-			if errors.Is(err, archive.ErrTooLarge) {
-				return runner.RunResult{}, fmt.Errorf("the working directory packs to more than %d MB, the most that can be sent to an agent", agent.MaxArchive>>20)
-			}
-			return runner.RunResult{}, err
-		}
 	}
 	raw, err := json.Marshal(job)
 	if err != nil {
 		return runner.RunResult{}, err
 	}
-	// A typed nil would not be nil as an io.Reader.
-	if packed == nil {
-		err = w.Engine.PutAgentJob(ctx, work.Token, raw, nil)
-	} else {
-		err = w.Engine.PutAgentJob(ctx, work.Token, raw, packed)
-	}
-	if err != nil {
+	if err := w.sendJob(ctx, work.Token, raw, dir); err != nil {
 		return runner.RunResult{}, err
 	}
 
@@ -145,6 +134,36 @@ func (w *Worker) isolated(ctx context.Context, work *engine.Work, req runner.Run
 		return res, errors.New("the agent sent back no output")
 	}
 	return res, nil
+}
+
+// sendJob records an agent's job and, when dir is given, the directory it
+// starts from. The directory is packed as it is sent, so that its size is
+// never held in memory: a repository can be far larger than a worker's memory
+// has room for twice.
+func (w *Worker) sendJob(ctx context.Context, token string, job json.RawMessage, dir string) error {
+	if dir == "" {
+		// A typed nil would not be nil as an io.Reader.
+		return w.Engine.PutAgentJob(ctx, token, job, nil)
+	}
+	limit := w.Engine.ArchiveLimit()
+	read, write := io.Pipe()
+	packed := make(chan error, 1)
+	go func() {
+		err := archive.Pack(dir, write, limit)
+		write.CloseWithError(err)
+		packed <- err
+	}()
+	err := w.Engine.PutAgentJob(ctx, token, job, read)
+	// Packing stops here if it has not ended, and is waited for: the
+	// directory is removed once this returns.
+	read.CloseWithError(errors.New("the working directory was not kept"))
+	if packErr := <-packed; err == nil {
+		err = packErr
+	}
+	if errors.Is(err, archive.ErrTooLarge) || errors.Is(err, blob.ErrTooLarge) {
+		return fmt.Errorf("the working directory packs to more than %d MB, the most this server sends to an agent (WEIR_AGENT_MAX_ARCHIVE_MB)", limit>>20)
+	}
+	return err
 }
 
 // agentURL is Weir's address as an agent's container reaches it.

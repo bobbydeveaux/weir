@@ -72,6 +72,12 @@ func (s *Store) max() int64 {
 
 // Put implements blob.Store.
 func (s *Store) Put(ctx context.Context, key string, body io.Reader, contentType string) (blob.Stored, error) {
+	return s.PutUpTo(ctx, key, body, contentType, s.max())
+}
+
+// PutUpTo implements blob.Roomy. The file is sent as it is read, so its size
+// is never held in memory.
+func (s *Store) PutUpTo(ctx context.Context, key string, body io.Reader, contentType string, max int64) (blob.Stored, error) {
 	if err := blob.CheckKey(key); err != nil {
 		return blob.Stored{}, err
 	}
@@ -86,7 +92,7 @@ func (s *Store) Put(ctx context.Context, key string, body io.Reader, contentType
 	if err != nil {
 		return blob.Stored{}, err
 	}
-	m := blob.Measure(body, s.max())
+	m := blob.Measure(body, max)
 	if _, err := io.Copy(w, m); err != nil {
 		cancel()
 		_ = w.Close()

@@ -31,10 +31,16 @@ func (p *Postgres) max() int64 {
 
 // Put implements Store.
 func (p *Postgres) Put(ctx context.Context, key string, body io.Reader, contentType string) (Stored, error) {
+	return p.PutUpTo(ctx, key, body, contentType, p.max())
+}
+
+// PutUpTo implements Roomy. The whole file is held in memory and sent as one
+// value, so a bucket is the place for anything large.
+func (p *Postgres) PutUpTo(ctx context.Context, key string, body io.Reader, contentType string, max int64) (Stored, error) {
 	if err := CheckKey(key); err != nil {
 		return Stored{}, err
 	}
-	m := Measure(body, p.max())
+	m := Measure(body, max)
 	data, err := io.ReadAll(m)
 	if err != nil {
 		return Stored{}, err

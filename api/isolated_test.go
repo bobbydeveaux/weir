@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -252,6 +253,78 @@ func TestAnAgentInItsOwnContainerTalksOnlyToWeir(t *testing.T) {
 	}
 	if got := model.seen.BudgetUSD; got < 0.4799 || got > 0.4801 {
 		t.Errorf("the agent in the container was allowed %v, want 0.48: what its run had left", got)
+	}
+}
+
+func TestAWorkingDirectoryIsSentUpToTheServersLimit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pool := testdb.New(ctx, t)
+	eng, err := engine.New(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The store takes files of 8 KB. A working directory is given its own room.
+	files := blob.NewPostgres(pool)
+	files.Max = 8 << 10
+	eng.Files = files
+	reg := worker.NewRegistry()
+	eng.WorkspaceExists = reg.WorkspaceExists
+	srv := httptest.NewServer(api.New(eng, reg))
+	t.Cleanup(srv.Close)
+	// 64 KB that does not compress, as images in a repository do not.
+	noise := make([]byte, 64<<10)
+	if _, err := rand.Read(noise); err != nil {
+		t.Fatal(err)
+	}
+	reg.RegisterWorkspace("test.checkout", func(_ context.Context, w worker.Workspace) (runner.Prepared, error) {
+		_ = os.WriteFile(filepath.Join(w.Dir, "main.go"), []byte("package main\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(w.Dir, "old.go"), []byte("package main\n"), 0o600)
+		return runner.Prepared{}, os.WriteFile(filepath.Join(w.Dir, "photo.png"), noise, 0o600)
+	})
+	if _, err := eng.PublishTemplate(ctx, "fix", engine.Template{System: "Be careful.", User: "Fix {{repo}}"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Publish(ctx, []byte(workspaceWorkflow), "test"); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	run := func() (engine.RunView, *boxed) {
+		model := &boxed{}
+		w := &worker.Worker{Engine: eng, Handlers: reg, Launcher: &container{agent: model}, AgentURL: srv.URL, Runner: failing{}}
+		id, _, err := eng.StartRun(ctx, engine.StartRequest{Namespace: "code", Name: "fix", Requester: "alice", Input: json.RawMessage(`{"repo": "acme/shop"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for {
+			found, err := w.RunOnce(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !found {
+				break
+			}
+		}
+		v, err := eng.Run(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *v, model
+	}
+
+	// Larger than the store's limit for a file, and within the server's
+	// limit for a working directory: it reaches the agent.
+	eng.MaxArchive = 1 << 20
+	if v, model := run(); v.Status != "succeeded" || model.found != "package main\n" {
+		t.Errorf("a directory within the limit: run = %s, main.go = %q", mustJSON(v), model.found)
+	}
+	// Over the server's limit: the step fails and says which setting it is.
+	eng.MaxArchive = 16 << 10
+	v, model := run()
+	if v.Status != "blocked" || !strings.Contains(string(mustJSON(v)), "WEIR_AGENT_MAX_ARCHIVE_MB") {
+		t.Errorf("a directory over the limit: run = %s", mustJSON(v))
+	}
+	if model.found != "" {
+		t.Error("an agent was started with a directory that could not be sent")
 	}
 }
 

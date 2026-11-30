@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/bobbydeveaux/weir/blob"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -16,6 +17,31 @@ import (
 
 // ErrResultSent is returned when an agent sends a second result.
 var ErrResultSent = errors.New("this agent has already sent its result")
+
+// DefaultMaxArchive is the most a working directory may pack to unless a
+// server is told otherwise. It fits in a store that keeps files in Postgres.
+const DefaultMaxArchive = 30 << 20
+
+// ArchiveLimit is the most an agent's working directory may pack to, in bytes.
+func (e *Engine) ArchiveLimit() int64 {
+	if e.MaxArchive > 0 {
+		return e.MaxArchive
+	}
+	return DefaultMaxArchive
+}
+
+// putArchive keeps an agent's working directory. It is one large file, so it
+// is given the room of ArchiveLimit where the store can give it, and not the
+// store's limit for a file a step writes.
+func (e *Engine) putArchive(ctx context.Context, key string, archive io.Reader) error {
+	var err error
+	if roomy, ok := e.Files.(blob.Roomy); ok {
+		_, err = roomy.PutUpTo(ctx, key, archive, "application/gzip", e.ArchiveLimit())
+	} else {
+		_, err = e.Files.Put(ctx, key, archive, "application/gzip")
+	}
+	return err
+}
 
 func agentKey(workspace, attempt, part string) string {
 	return workspace + "/agents/" + attempt + "/" + part
@@ -52,7 +78,7 @@ func (e *Engine) PutAgentJob(ctx context.Context, token string, job json.RawMess
 		if e.Files == nil {
 			return ErrNoFileStore
 		}
-		if _, err := e.Files.Put(ctx, agentKey(workspace, attempt, "workspace"), archive, "application/gzip"); err != nil {
+		if err := e.putArchive(ctx, agentKey(workspace, attempt, "workspace"), archive); err != nil {
 			return fmt.Errorf("keep the agent's working directory: %w", err)
 		}
 	}
