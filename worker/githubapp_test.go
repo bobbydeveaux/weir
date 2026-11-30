@@ -202,8 +202,17 @@ func TestReadingChecksAndMergingAskForTheLeastAndNameWhatTheAppLacks(t *testing.
 			t.Errorf("reading checks does not ask to read %s", name)
 		}
 	}
-	if GitHubMerge["contents"] != "write" || GitHubMerge["pull_requests"] != "write" || GitHubMerge["checks"] != "read" {
-		t.Errorf("merging asks for %v", GitHubMerge)
+	// Merging reads the pull request with the query that reading checks
+	// uses, so it must ask to read all of the same things.
+	for name := range GitHubChecks {
+		if GitHubMerge[name] == "" {
+			t.Errorf("merging does not ask to read %s, which reading checks needs", name)
+		}
+	}
+	for name, level := range GitHubMerge {
+		if wants := name == "contents" || name == "pull_requests"; (level == "write") != wants {
+			t.Errorf("merging asks to %s %s", level, name)
+		}
 	}
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
