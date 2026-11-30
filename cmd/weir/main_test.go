@@ -118,6 +118,29 @@ func TestHowManyStepsAServerRunsAtOnce(t *testing.T) {
 	}
 }
 
+func TestHowLargeAWorkingDirectoryMayBeSentToAnAgent(t *testing.T) {
+	for _, c := range []struct {
+		setting string
+		bucket  bool
+		wantMB  int64
+	}{
+		{"", false, 30}, {"", true, 1024}, {" 200 ", false, 200}, {"256", false, 256}, {"1", true, 1}, {"4000", true, 4000}, {"8192", true, 8192},
+	} {
+		if got, err := maxArchive(c.setting, c.bucket); err != nil || got != c.wantMB<<20 {
+			t.Errorf("maxArchive(%q, bucket %v) = %d, %v; want %d MB", c.setting, c.bucket, got, err, c.wantMB)
+		}
+	}
+	for _, setting := range []string{"0", "-5", "lots", "1.5", "8193"} {
+		if _, err := maxArchive(setting, true); err == nil || !strings.Contains(err.Error(), "WEIR_AGENT_MAX_ARCHIVE_MB") {
+			t.Errorf("maxArchive(%q) = %v; want it refused, naming WEIR_AGENT_MAX_ARCHIVE_MB", setting, err)
+		}
+	}
+	// Postgres holds each file in memory, so more than a little asks for a bucket.
+	if _, err := maxArchive("257", false); err == nil || !strings.Contains(err.Error(), "WEIR_BLOB_URL") {
+		t.Errorf("maxArchive(257) with files in Postgres = %v; want it refused, naming WEIR_BLOB_URL", err)
+	}
+}
+
 // settings answers getenv from a map, as a server's environment would.
 func settings(env map[string]string) func(string) string {
 	return func(name string) string { return env[name] }

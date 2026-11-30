@@ -40,8 +40,9 @@ The container SHALL fetch its job with `GET /v1/agent/{token}/job`. When the ste
 - **THEN** the agent in the container finds `main.go` in its working directory
 
 #### Scenario: A directory too large to send
-- **WHEN** a step's directory packs to more than 30 MB
-- **THEN** the step fails
+- **WHEN** a step's directory packs to more than the server's limit
+- **THEN** the step fails with an error that names `WEIR_AGENT_MAX_ARCHIVE_MB`
+- **AND** no agent is started
 
 ### Requirement: The agent in a container is given every tool
 Inside the container the agent SHALL run with every built-in tool and without a sandbox or permission prompts: the container is the boundary. Unless `WEIR_AGENT_PERMISSIONS` says otherwise, permission checks SHALL be off. It SHALL still load no user or project settings from the directory it works in, and no MCP servers but Weir's. It SHALL be given the container's environment, apart from variables that begin `WEIR_`.
@@ -143,3 +144,18 @@ With `WEIR_AGENT_RUNNER=cloudrun`, Weir SHALL start one run of the job named by 
 #### Scenario: A value that is not known
 - **WHEN** an agent is started with `WEIR_AGENT_PERMISSIONS=off`
 - **THEN** it stops with an error that names the setting, and fetches no job
+
+### Requirement: A setting says how large a working directory may be
+The most a directory may pack to SHALL be set with `WEIR_AGENT_MAX_ARCHIVE_MB`: 1024 MB unset when files are kept in a bucket, 30 MB unset when they are kept in Postgres. A server SHALL NOT start when it is not a whole number from 1 to 8192, or is over 256 with files in Postgres. The worker MUST NOT hold the packed directory in memory. A directory over the limit SHALL fail the step, and no agent SHALL be started.
+
+#### Scenario: A directory larger than a file a step may write
+- **WHEN** a step's directory packs to more than the file store accepts for one file, and to less than the server's limit for a working directory
+- **THEN** the agent in the container finds the directory's files
+
+#### Scenario: The setting is left out
+- **WHEN** a server starts with no `WEIR_AGENT_MAX_ARCHIVE_MB`
+- **THEN** the limit is 1024 MB if `WEIR_BLOB_URL` names a bucket, and 30 MB if it does not
+
+#### Scenario: A large limit with files in Postgres
+- **WHEN** a server with no bucket starts with `WEIR_AGENT_MAX_ARCHIVE_MB=257`
+- **THEN** it does not start, and the error names `WEIR_BLOB_URL`

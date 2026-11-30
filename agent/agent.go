@@ -33,8 +33,10 @@ const (
 	Workspace = "workspace"
 )
 
-// MaxArchive is the largest working directory, packed, that is sent to an agent.
-const MaxArchive = 30 << 20
+// MaxArchive is the largest working directory, packed, that an agent will
+// take. It is the most any server can be set to send: what a server does send
+// is its own limit, which is lower.
+const MaxArchive = 8 << 30
 
 // MaxResult is the largest result an agent may send back.
 const MaxResult = 30 << 20

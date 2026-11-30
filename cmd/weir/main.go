@@ -83,6 +83,9 @@ Environment:
   WEIR_WORKER        off: answer the API and leave the work to another server on the same database
   WEIR_WORKER_CONCURRENCY
                      How many steps the worker runs at once, from 1 to 256 (default 1)
+  WEIR_AGENT_MAX_ARCHIVE_MB
+                     The most a working directory may pack to and still be sent to an agent in a
+                     container, in MB (default 1024 with WEIR_BLOB_URL, 30 without)
   WEIR_CONSOLE_DIR   Directory of the console's files, to serve the console from this server
   WEIR_PROXY_USER_HEADER
                      Header a sign-in proxy sets to say who is asking. That person needs no key.
@@ -379,6 +382,9 @@ func (a *app) serve([]string) error {
 		eng.Files = files
 	} else {
 		eng.Files = blob.NewPostgres(eng.Pool())
+	}
+	if eng.MaxArchive, err = maxArchive(a.getenv("WEIR_AGENT_MAX_ARCHIVE_MB"), a.getenv("WEIR_BLOB_URL") != ""); err != nil {
+		return err
 	}
 
 	access := "API keys are required"
@@ -871,6 +877,38 @@ func concurrency(setting string) (int, error) {
 		return 0, fmt.Errorf("WEIR_WORKER_CONCURRENCY is %q: it must be a whole number from 1 to %d", setting, maxConcurrency)
 	}
 	return n, nil
+}
+
+// The most a working directory may pack to, in MB: by default with a bucket
+// and without one, and the most each can be set to. Files kept in Postgres
+// are held in memory whole and sent as one value, so a bucket is asked for
+// before anything large.
+const (
+	archiveMBInBucket      = 1024
+	archiveMBInPostgres    = int(engine.DefaultMaxArchive >> 20)
+	maxArchiveMBInBucket   = int(agent.MaxArchive >> 20)
+	maxArchiveMBInPostgres = 256
+)
+
+// maxArchive reads WEIR_AGENT_MAX_ARCHIVE_MB: the most a working directory
+// may pack to and still be sent to an agent in a container, in bytes.
+func maxArchive(setting string, bucket bool) (int64, error) {
+	usual, most := archiveMBInPostgres, maxArchiveMBInPostgres
+	if bucket {
+		usual, most = archiveMBInBucket, maxArchiveMBInBucket
+	}
+	setting = strings.TrimSpace(setting)
+	if setting == "" {
+		return int64(usual) << 20, nil
+	}
+	n, err := strconv.Atoi(setting)
+	switch {
+	case err != nil || n < 1 || n > maxArchiveMBInBucket:
+		return 0, fmt.Errorf("WEIR_AGENT_MAX_ARCHIVE_MB is %q: it must be a whole number of MB from 1 to %d", setting, maxArchiveMBInBucket)
+	case n > most:
+		return 0, fmt.Errorf("WEIR_AGENT_MAX_ARCHIVE_MB is %d, and files are kept in Postgres, which holds each one in memory: name a bucket with WEIR_BLOB_URL to send more than %d MB", n, most)
+	}
+	return int64(n) << 20, nil
 }
 
 // works reads WEIR_WORKER: whether this server does the work as well as

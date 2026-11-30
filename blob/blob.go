@@ -57,6 +57,14 @@ type Store interface {
 	Close() error
 }
 
+// Roomy is a store that can be told, for one file, how large it may be. It is
+// how an agent's working directory, which is one large file, is kept in a
+// store whose own limit is for the files a step writes.
+type Roomy interface {
+	// PutUpTo is Put with max in place of the store's own limit.
+	PutUpTo(ctx context.Context, key string, body io.Reader, contentType string, max int64) (Stored, error)
+}
+
 var segment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // CheckKey reports whether key is one a store accepts: plain segments joined

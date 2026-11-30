@@ -97,4 +97,20 @@ func Run(t *testing.T, store, small blob.Store) {
 	if _, err := small.Put(ctx, "acme/fits", bytes.NewReader(big[:512]), ""); err != nil {
 		t.Errorf("a file under the limit was refused: %v", err)
 	}
+
+	// One file can be given more room than the store's own limit, and no
+	// more than it was given.
+	roomy, ok := small.(blob.Roomy)
+	if !ok {
+		t.Fatalf("%T cannot be told how large one file may be", small)
+	}
+	if got, err := roomy.PutUpTo(ctx, "acme/roomy", bytes.NewReader(big), "", 8<<10); err != nil || got.Size != int64(len(big)) {
+		t.Errorf("a file given more room than the store's limit: %+v, %v", got, err)
+	}
+	if _, err := roomy.PutUpTo(ctx, "acme/roomy-too-big", bytes.NewReader(big), "", 2<<10); !errors.Is(err, blob.ErrTooLarge) {
+		t.Errorf("a file over the room it was given: %v, want ErrTooLarge", err)
+	}
+	if _, err := small.Get(ctx, "acme/roomy-too-big"); !errors.Is(err, blob.ErrNotFound) {
+		t.Errorf("part of a file over the room it was given was kept: %v", err)
+	}
 }

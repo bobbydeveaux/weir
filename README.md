@@ -110,6 +110,7 @@ To make one real call through the Claude command line: `WEIR_TEST_CLAUDE=1 go te
 | `WEIR_AGENT_PERMISSIONS` | Read in an agent's own container, not by the server. `bypass` switches the command line's permission checks off. `allow` leaves them on and allows every tool by name, for a sign-in whose organisation forbids switching them off. See "Where agents run" below | `bypass` |
 | `WEIR_AGENT_IMAGE` | The image agents run in, for `docker`. Build it from `deploy/agent.Dockerfile` | none |
 | `WEIR_AGENT_URL` | Weir's address as an agent's container reaches it | `http://host.docker.internal` and the API's port |
+| `WEIR_AGENT_MAX_ARCHIVE_MB` | The most a working directory may pack to and still be sent to an agent | 1024 with `WEIR_BLOB_URL`, 30 without |
 | `WEIR_AGENT_DOCKER_ARGS` | Extra arguments for `docker run`: a network, memory and CPU limits | none |
 | `WEIR_AGENT_SHELL` | `on` lets a step give its agent a sandboxed shell. See "A shell for an agent" below | off |
 | `WEIR_SECRETS_DIR` | Directory of secret files for `file:` references, with one directory per workspace | none |
@@ -434,7 +435,8 @@ Know the limits:
 
 - **Proven on a Mac with Docker Desktop.** Weir started a real container, and a real agent inside it edited a file, deleted one with the shell and wrote a third. It ran as the container's own user and saw none of Weir's variables. Docker on a Linux host has not been run.
 - **The cost is the agent's word.** The container reports what the model call cost. Sending model calls through Weir, so that Weir counts them itself and the container holds no model credential, is not built.
-- A directory that packs to more than 30 MB cannot be sent, and neither can a result larger than that.
+- A working directory is packed and sent to the agent, so there is a limit on its size: `WEIR_AGENT_MAX_ARCHIVE_MB`, a whole number of MB up to 8192. Unset, it is 1024 with a bucket (`WEIR_BLOB_URL`) and 30 without. Files kept in Postgres are held in memory whole, so without a bucket it can be at most 256. A directory over the limit fails the step before an agent is started. The worker needs disk for the clone and does not hold the packed directory in memory.
+- A result larger than 30 MB cannot be sent back.
 - With `docker`, every `ai` step runs in a container. `decide` steps do not: they have no tools.
 - Docker, Kubernetes and Cloud Run jobs. Fargate and AgentCore are not built.
 
