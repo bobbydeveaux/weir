@@ -148,7 +148,7 @@ func TestAToolDoesWhatTheCallersRoleAllowsOverTheAPI(t *testing.T) {
 
 	// A proposer saves and is told a writer must publish. It may not publish, and discards only its own.
 	_, saved, failed := b.tool(t, b.proposer, "weir_save_draft", map[string]any{"definition": filing, "description": "file things"})
-	if failed || saved["may_publish"] != false || saved["review_url"] != "https://weir.example.com/drafts/"+saved["id"].(string) {
+	if failed || saved["may_publish"] != false || saved["review_url"] != "https://weir.example.com/drafts/"+saved["id"].(string)+"?workspace=acme" {
 		t.Fatalf("a proposer saving a draft = %v", saved)
 	}
 	id := saved["id"].(string)
@@ -290,6 +290,10 @@ func TestAServerCanTakeDraftsOnlyOrSwitchMCPOff(t *testing.T) {
 	_, saved, _ := b.tool(t, b.admin, "weir_save_draft", map[string]any{"definition": filing, "description": "file things"})
 	if saved["may_publish"] != false {
 		t.Errorf("a drafts-only server told a writer %v", saved)
+	}
+	// This server was not told where its console is, so it gives no address.
+	if saved["review_url"] != "" {
+		t.Errorf("a server that does not know its console's address gave %v", saved["review_url"])
 	}
 	id := saved["id"].(string)
 	if said, _, failed := b.tool(t, b.admin, "weir_publish_draft", map[string]any{"id": id}); !failed || !strings.Contains(said, "drafts only") {

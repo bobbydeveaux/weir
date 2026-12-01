@@ -21,14 +21,14 @@
 
 ## 3. The console (third pull request)
 
-- [ ] 3.1 The list of open drafts
-- [ ] 3.2 A draft's page: what was asked, the YAML, the prompts, the warnings, what it uses, and the difference from the live version
-- [ ] 3.3 Publish and discard from the page, and what is shown for a stale draft
-- [ ] 3.4 `review_url` opens the page, through sign-in when needed
+- [x] 3.1 The list of open drafts
+- [x] 3.2 A draft's page: what was asked, the YAML, the prompts, the warnings, what it uses, and the difference from the live version
+- [x] 3.3 Publish and discard from the page, and what is shown for a stale draft
+- [x] 3.4 `review_url` opens the page, through sign-in when needed
 
 ## 4. Finish
 
-- [ ] 4.1 README: connecting a chat assistant, the tools, the roles, and `WEIR_MCP`
-- [ ] 4.2 `docs/build/02-epics.md`, with what is left undone beside the item: OAuth, runs and tasks over MCP, trying a draft
-- [ ] 4.3 `proof.md` for `drafts`, `mcp-server`, `definitions`, `access` and `console`
-- [ ] 4.4 Archive the change, then `make check` and `make spec`
+- [x] 4.1 README: connecting a chat assistant, the tools, the roles, and `WEIR_MCP`
+- [x] 4.2 `docs/build/02-epics.md`, with what is left undone beside the item: OAuth, runs and tasks over MCP, trying a draft
+- [x] 4.3 `proof.md` for `drafts`, `mcp-server`, `definitions`, `access` and `console`
+- [x] 4.4 Archive the change, then `make check` and `make spec`

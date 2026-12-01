@@ -209,7 +209,7 @@ func TestADraftIsSavedForAPersonToReview(t *testing.T) {
 		t.Fatalf("a proposer saving a draft = %d %v", code, out)
 	}
 	id := out["id"].(string)
-	if out["review_url"] != "https://weir.example.com/drafts/"+id {
+	if out["review_url"] != "https://weir.example.com/drafts/"+id+"?workspace=acme" {
 		t.Errorf("review_url = %v", out["review_url"])
 	}
 	_, read := b.call(t, b.reader, "GET", "/v1/drafts/"+id, "", "")

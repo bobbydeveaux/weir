@@ -240,7 +240,7 @@ curl -X POST $WEIR/v1/drafts/5b0c…/publish -H "Authorization: Bearer $WRITER_K
 - **A changed draft is a new draft.** Name the one it takes the place of in `replaces`, and that one becomes `superseded`.
 - `GET /v1/drafts` lists them, newest first, and `?state=open` narrows the list. `GET /v1/drafts/{id}` returns one with its YAML.
 
-Not yet: a page for drafts in the console.
+The console lists drafts under **Drafts**. A draft's page shows what was asked for, any warning, the handlers, connections and prompts the workflow uses, what it adds and removes against the live version, and each new prompt. Publish and Discard are on that page. `review_url` is its address.
 
 ### Writing a workflow from chat
 

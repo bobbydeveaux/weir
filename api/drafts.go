@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/bobbydeveaux/weir/engine"
+	"github.com/bobbydeveaux/weir/spec"
 )
 
 // Checking a definition, and drafts.
@@ -32,11 +34,13 @@ func (s *server) check(w http.ResponseWriter, r *http.Request) {
 
 // reviewURL is the address of a draft's page in the console, or "" when the
 // server has not been told where its console is.
-func (s *server) reviewURL(id string) string {
+func (s *server) reviewURL(r *http.Request, id string) string {
 	if s.consoleURL == "" {
 		return ""
 	}
-	return s.consoleURL + "/drafts/" + id
+	// The address names the workspace, so that it opens in the right one for
+	// whoever follows it.
+	return s.consoleURL + "/drafts/" + id + "?workspace=" + url.QueryEscape(s.in(r).Slug())
 }
 
 // mayPublish reports whether whoever is asking may publish. With keys off,
@@ -66,7 +70,7 @@ func (s *server) saveDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, http.StatusCreated, map[string]any{"id": saved.ID, "state": saved.State, "namespace": saved.Namespace, "name": saved.Name,
-		"based_on_version": saved.BasedOn, "review_url": s.reviewURL(saved.ID), "may_publish": mayPublish(r),
+		"based_on_version": saved.BasedOn, "review_url": s.reviewURL(r, saved.ID), "may_publish": mayPublish(r),
 		"warnings": checked.Warnings, "not_yet_enforced": checked.Unsupported})
 }
 
@@ -82,7 +86,20 @@ func (s *server) draft(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	out["review_url"] = s.reviewURL(r.PathValue("id"))
+	out["review_url"] = s.reviewURL(r, r.PathValue("id"))
+	// What a reviewer should know before publishing: a loop with no limit,
+	// and parts that are accepted and not acted on.
+	out["warnings"], out["not_yet_enforced"] = []string{}, []string{}
+	if source, ok := out["definition"].(string); ok {
+		if def, err := spec.Parse([]byte(source)); err == nil {
+			if w := def.Warnings(); w != nil {
+				out["warnings"] = w
+			}
+			if u := def.Unsupported(); u != nil {
+				out["not_yet_enforced"] = u
+			}
+		}
+	}
 	reply(w, http.StatusOK, out)
 }
 

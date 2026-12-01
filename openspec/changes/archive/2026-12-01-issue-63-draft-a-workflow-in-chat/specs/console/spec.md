@@ -21,11 +21,11 @@ The console SHALL list the workspace's open drafts, with the workflow, what was 
 - **THEN** the page says the live version has moved, and the draft stays open
 
 ### Requirement: A draft's address opens its review page
-The `review_url` of a draft SHALL be the address of its page in the console, built from `WEIR_CONSOLE_URL`. A server that serves the console itself and is not given that setting SHALL use `WEIR_PUBLIC_URL`. A server that knows neither SHALL leave `review_url` empty. A person who follows it signed out SHALL be asked to sign in and then shown the draft.
+The `review_url` of a draft SHALL be the address of its page in the console, naming its workspace, built from `WEIR_CONSOLE_URL`. A server that serves the console itself and is not given that setting SHALL use `WEIR_PUBLIC_URL`. A server that knows neither SHALL leave `review_url` empty. A person who follows it signed out SHALL be asked to sign in and then shown the draft.
 
 #### Scenario: A console at another address
 - **WHEN** a server is started with `WEIR_CONSOLE_URL=https://weir.example.com` and a draft is saved
-- **THEN** its `review_url` is `https://weir.example.com/drafts/` and the draft's id
+- **THEN** its `review_url` is `https://weir.example.com/drafts/`, the draft's id, and `?workspace=` with the workspace's name
 
 #### Scenario: A link from chat
 - **WHEN** a person follows a draft's `review_url` in a browser where they are signed in to its workspace

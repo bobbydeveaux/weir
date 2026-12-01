@@ -242,7 +242,7 @@ func (s *server) mcpSaveDraft(r *http.Request, args json.RawMessage) (any, error
 		next = "Nothing is live yet. Show the person the review address. Publish it with weir_publish_draft only when they have seen this draft and asked for it to go live."
 	}
 	return map[string]any{"saved": true, "id": saved.ID, "state": saved.State, "namespace": saved.Namespace, "name": saved.Name,
-		"review_url": s.reviewURL(saved.ID), "may_publish": may, "warnings": checked.Warnings, "not_yet_enforced": checked.Unsupported, "next": next}, nil
+		"review_url": s.reviewURL(r, saved.ID), "may_publish": may, "warnings": checked.Warnings, "not_yet_enforced": checked.Unsupported, "next": next}, nil
 }
 
 // mcp answers one JSON-RPC request.

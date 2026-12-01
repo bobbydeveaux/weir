@@ -102,6 +102,9 @@ type Workspace struct {
 	Runs      int `json:"runs"`
 }
 
+// Slug is the name of the workspace this engine works in, as people write it.
+func (e *Engine) Slug() string { return e.slug }
+
 // In returns an engine for the workspace with the given slug. It shares this
 // engine's database and settings.
 func (e *Engine) In(ctx context.Context, slug string) (*Engine, error) {

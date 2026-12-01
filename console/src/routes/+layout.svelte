@@ -59,6 +59,7 @@
 	const nav = [
 		{ href: '/', label: 'Overview', icon: 'M2.5 9.5 8 3l5.5 6.5M4 8.5v5h8v-5' },
 		{ href: '/workflows', label: 'Workflows', icon: 'M3 2.5h4v3.5H3zM9 10h4v3.5H9zM5 6v2.5a1.5 1.5 0 0 0 1.5 1.5H9' },
+		{ href: '/drafts', label: 'Drafts', icon: 'M3.5 2.5h6l3 3v8h-9zM9.5 2.5v3h3M5.5 9h5M5.5 11.5h3' },
 		{ href: '/runs', label: 'Runs', icon: 'M4.5 3v10l8-5z' },
 		{ href: '/events', label: 'Events', icon: 'M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z' },
 		{ href: '/tasks', label: 'Tasks', icon: 'M2.5 3.5h11v9h-11zM5 8l2 2 4-4' },
