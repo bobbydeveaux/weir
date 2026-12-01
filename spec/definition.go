@@ -58,6 +58,9 @@ type Definition struct {
 	Tiers any `yaml:"tiers,omitempty" json:"tiers,omitempty"`
 	// Hooks tell an application when something happens to a run.
 	Hooks []Hook `yaml:"hooks,omitempty" json:"hooks,omitempty"`
+	// Notify posts a message to a chat channel when something happens to a
+	// run. Each workflow names its own channels.
+	Notify []Notify `yaml:"notify,omitempty" json:"notify,omitempty"`
 }
 
 // Schema holds a JSON Schema, written inline in the definition.
@@ -251,6 +254,23 @@ func (d *Definition) Validate(opts ValidateOptions) error {
 		for _, on := range h.On {
 			if !hookPattern.MatchString(on) {
 				add("hooks[%d]: on %q must be a name such as run.succeeded, a family such as run.*, or *", i, on)
+			}
+		}
+	}
+	for i, n := range d.Notify {
+		at := fmt.Sprintf("notify[%d]", i)
+		if n.Connection == "" {
+			add("%s: needs a connection, the name of a Slack connection", at)
+		}
+		if !channelPattern.MatchString(n.Channel) {
+			add("%s: channel %q must be a channel's name such as #platform-deploys, or its id such as C0123456789", at, n.Channel)
+		}
+		if len(n.On) == 0 {
+			add("%s: on must list at least one thing to post about, such as run.failed", at)
+		}
+		for _, on := range n.On {
+			if !slices.Contains(NotifyEvents, on) {
+				add("%s: on %q is not something Weir posts about; use one of %s", at, on, strings.Join(NotifyEvents, ", "))
 			}
 		}
 	}
@@ -591,6 +611,38 @@ func (h Hook) Matches(eventType string) bool {
 	}
 	return false
 }
+
+// Notify posts a message to a chat channel each time one of the named things
+// happens to a run. The connection says which workspace of the chat service,
+// and how to sign in; the channel says where in it.
+type Notify struct {
+	// Connection is the name of a Slack connection.
+	Connection string `yaml:"connection" json:"connection"`
+	// Channel is where to post: a name such as "#platform-deploys", or a
+	// channel's id, which keeps working when the channel is renamed.
+	Channel string `yaml:"channel" json:"channel"`
+	// On lists what to post about, each one of NotifyEvents.
+	On []string `yaml:"on" json:"on"`
+}
+
+// TaskWaiting is what a notification calls a step.waiting event where the
+// step waits for a person, so that a channel can hear about the people who
+// are needed without hearing about every callback.
+const TaskWaiting = "task.waiting"
+
+// NotifyEvents lists what a notification may be about. Each is the type of an
+// event in a run's log, except task.waiting.
+var NotifyEvents = []string{
+	"run.started", "run.succeeded", "run.failed", "run.cancelled", "run.blocked", "run.resumed",
+	"step.failed", TaskWaiting, "task.escalated",
+}
+
+// channelPattern matches a Slack channel's name, with its #, or a channel's id.
+var channelPattern = regexp.MustCompile(`^(#[a-z0-9][a-z0-9._-]{0,79}|[CGD][A-Z0-9]{8,})$`)
+
+// Wants reports whether the target posts about this, named as NotifyEvents
+// names it.
+func (n Notify) Wants(name string) bool { return slices.Contains(n.On, name) }
 
 // Trigger starts a run: when a matching event arrives, or on a schedule. It
 // has an event or a schedule, never both.

@@ -68,6 +68,30 @@ type HookDelivery struct {
 // given up on after a limited number of tries. It returns how many were
 // delivered. It is safe to run from several places at once.
 func (e *Engine) DeliverHooks(ctx context.Context, send func(context.Context, HookDelivery) error) (int, error) {
+	return e.deliverDue(ctx, "hook", func(ctx context.Context, tx pgx.Tx, id int64, workspace, payload string) error {
+		var p struct {
+			Connection string          `json:"connection"`
+			Path       string          `json:"path"`
+			Body       json.RawMessage `json:"body"`
+			Secret     string          `json:"secret"`
+		}
+		if err := json.Unmarshal([]byte(payload), &p); err != nil {
+			return err
+		}
+		to, err := e.endpoint(ctx, tx, workspace, p.Connection)
+		if err != nil {
+			return err
+		}
+		return send(ctx, HookDelivery{ID: fmt.Sprintf("hook-%d", id), URL: to.URL + p.Path, Body: p.Body, To: to, Secret: p.Secret})
+	})
+}
+
+// deliverDue sends every row of the outbox of this kind that is due, one at a
+// time, with try. A row whose try fails is tried again later, waiting longer
+// each time, and is given up on after maxHookAttempts. Each row is locked
+// while it is tried, so that it is safe to run from several places at once,
+// and a row that is waiting does not hold back the others.
+func (e *Engine) deliverDue(ctx context.Context, kind string, try func(ctx context.Context, tx pgx.Tx, id int64, workspace, payload string) error) (int, error) {
 	delivered := 0
 	for ctx.Err() == nil {
 		found := false
@@ -78,8 +102,8 @@ func (e *Engine) DeliverHooks(ctx context.Context, send func(context.Context, Ho
 			err := tx.QueryRow(ctx, `
 				SELECT o.id, o.attempts, r.workspace_id::text, o.payload::text
 				FROM outbox o JOIN runs r ON r.id = o.run_id
-				WHERE o.kind = 'hook' AND o.delivered_at IS NULL AND o.failed_at IS NULL AND o.next_at <= now()
-				ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 1`).Scan(&id, &attempts, &workspace, &payload)
+				WHERE o.kind = $1 AND o.delivered_at IS NULL AND o.failed_at IS NULL AND o.next_at <= now()
+				ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 1`, kind).Scan(&id, &attempts, &workspace, &payload)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
 			}
@@ -87,19 +111,7 @@ func (e *Engine) DeliverHooks(ctx context.Context, send func(context.Context, Ho
 				return err
 			}
 			found = true
-			var p struct {
-				Connection string          `json:"connection"`
-				Path       string          `json:"path"`
-				Body       json.RawMessage `json:"body"`
-				Secret     string          `json:"secret"`
-			}
-			if err := json.Unmarshal([]byte(payload), &p); err != nil {
-				return err
-			}
-			to, sendErr := e.endpoint(ctx, tx, workspace, p.Connection)
-			if sendErr == nil {
-				sendErr = send(ctx, HookDelivery{ID: fmt.Sprintf("hook-%d", id), URL: to.URL + p.Path, Body: p.Body, To: to, Secret: p.Secret})
-			}
+			sendErr := try(ctx, tx, id, workspace, payload)
 			if sendErr == nil {
 				delivered++
 				_, err = tx.Exec(ctx, `UPDATE outbox SET delivered_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = $1`, id)

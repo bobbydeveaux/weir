@@ -264,6 +264,9 @@ type Worker struct {
 	// of an ai step's time is spent waiting on a model, so one process can
 	// hold many at once.
 	Concurrency int
+	// ConsoleURL is where people open the console, for the links in the
+	// messages Weir posts to chat. Empty means a message has no links.
+	ConsoleURL string
 }
 
 func (w *Worker) toolURL() string {
@@ -308,12 +311,17 @@ const sweepEvery = time.Second
 // claiming, lets the steps it holds finish, and returns the first error.
 func (w *Worker) Run(ctx context.Context) error {
 	w.defaults()
-	// Hooks are sent from their own loop, so that an application hears about
-	// a run promptly even while this worker is busy with a long step.
+	// Hooks and notifications are sent from their own loop, so that an
+	// application or a channel hears about a run promptly even while this
+	// worker is busy with a long step, and so that a slow or failing
+	// receiver never holds a run up.
 	go func() {
 		for ctx.Err() == nil {
 			if _, err := w.DeliverHooks(ctx); err != nil && ctx.Err() == nil {
 				fmt.Fprintf(os.Stderr, "weir: delivering hooks: %v\n", err)
+			}
+			if _, err := w.DeliverNotifications(ctx); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "weir: posting notifications: %v\n", err)
 			}
 			select {
 			case <-ctx.Done():

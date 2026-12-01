@@ -406,8 +406,9 @@ func (s *server) template(w http.ResponseWriter, r *http.Request) {
 func (s *server) connection(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		BaseURL string `json:"base_url"`
-		// Kind is "http" (the default) or "mcp". An MCP connection brings the
-		// server's tools into this workspace.
+		// Kind is "http" (the default), "mcp" or "slack". An MCP connection
+		// brings the server's tools into this workspace. A Slack connection
+		// is where a workflow's notifications are posted.
 		Kind string `json:"kind"`
 		// ReadOnly marks every tool of an MCP connection as a read.
 		ReadOnly bool `json:"read_only"`
@@ -422,6 +423,10 @@ func (s *server) connection(w http.ResponseWriter, r *http.Request) {
 		Webhook *engine.Webhook `json:"webhook"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if in.Kind == "slack" {
+		s.slackConnection(w, r, in.BaseURL, in.Auth)
 		return
 	}
 	if in.BaseURL == "" {
@@ -461,7 +466,7 @@ func (s *server) connection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Kind != "" && in.Kind != "http" {
-		reply(w, http.StatusBadRequest, map[string]string{"error": "a connection's kind is http or mcp"})
+		reply(w, http.StatusBadRequest, map[string]string{"error": "a connection's kind is http, mcp or slack"})
 		return
 	}
 	if err := s.in(r).PutConnection(r.Context(), r.PathValue("name"), in.BaseURL, in.Auth); err != nil {
@@ -481,6 +486,22 @@ func (s *server) connection(w http.ResponseWriter, r *http.Request) {
 	if !s.receives(w, r, in.Webhook, out) {
 		return
 	}
+	reply(w, http.StatusOK, out)
+}
+
+// slackConnection makes a connection to a Slack workspace, which posts with
+// a bot token. base_url is Slack's own API unless another is given.
+func (s *server) slackConnection(w http.ResponseWriter, r *http.Request, baseURL string, auth engine.Auth) {
+	if err := s.in(r).PutSlackConnection(r.Context(), r.PathValue("name"), baseURL, auth); err != nil {
+		fail(w, err)
+		return
+	}
+	if baseURL == "" {
+		baseURL = engine.SlackAPI
+	}
+	out := map[string]any{"name": r.PathValue("name"), "kind": "slack", "base_url": baseURL}
+	// Say whether the token is there yet, and where it is read from. Never the value.
+	out["secret_found"], out["secret_read_from"] = s.reg.SecretStatus(s.in(r).Workspace(), auth.Secret)
 	reply(w, http.StatusOK, out)
 }
 

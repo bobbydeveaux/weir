@@ -227,6 +227,8 @@ type Auth = secrets.Auth
 type Endpoint struct {
 	// Connection is the connection's name.
 	Connection string
+	// Kind is what the connection is: http, mcp or slack.
+	Kind string
 	// URL is its base address.
 	URL string
 	// Workspace is the name of the workspace that owns it. A secret is
@@ -248,6 +250,26 @@ func (e *Engine) Workspace() string { return e.slug }
 // PutConnection creates or updates a named third party: its address, and how
 // Weir signs in to it.
 func (e *Engine) PutConnection(ctx context.Context, name, baseURL string, auth Auth) error {
+	return e.putConnection(ctx, "http", name, baseURL, auth)
+}
+
+// SlackAPI is where a Slack connection posts when it names no address.
+const SlackAPI = "https://slack.com/api"
+
+// PutSlackConnection creates or updates a connection to a Slack workspace.
+// It signs in with a bot token, named by reference, which Weir never stores.
+// baseURL may be empty, for Slack's own API.
+func (e *Engine) PutSlackConnection(ctx context.Context, name, baseURL string, auth Auth) error {
+	if auth.Kind != secrets.Bearer || auth.Secret == "" {
+		return fmt.Errorf("connection %s: a Slack connection signs in with a bot token: give auth kind bearer and the token's reference, such as env:SLACK_BOT_TOKEN", name)
+	}
+	if baseURL == "" {
+		baseURL = SlackAPI
+	}
+	return e.putConnection(ctx, "slack", name, baseURL, auth)
+}
+
+func (e *Engine) putConnection(ctx context.Context, connKind, name, baseURL string, auth Auth) error {
 	if err := auth.Check(); err != nil {
 		return fmt.Errorf("connection %s: %w", name, err)
 	}
@@ -256,13 +278,13 @@ func (e *Engine) PutConnection(ctx context.Context, name, baseURL string, auth A
 		kind = secrets.None
 	}
 	_, err := e.pool.Exec(ctx, `
-		INSERT INTO connections (workspace_id, name, base_url, auth_kind, secret_ref, auth_header, auth_username, auth_app)
-		VALUES ($1::uuid, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''))
+		INSERT INTO connections (workspace_id, name, base_url, kind, auth_kind, secret_ref, auth_header, auth_username, auth_app)
+		VALUES ($1::uuid, $2, $3, $9, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''))
 		ON CONFLICT (workspace_id, name) DO UPDATE
-		SET base_url = EXCLUDED.base_url, kind = 'http', tools = '[]'::jsonb, auth_kind = EXCLUDED.auth_kind,
+		SET base_url = EXCLUDED.base_url, kind = EXCLUDED.kind, tools = '[]'::jsonb, auth_kind = EXCLUDED.auth_kind,
 			secret_ref = EXCLUDED.secret_ref, auth_header = EXCLUDED.auth_header, auth_username = EXCLUDED.auth_username,
 			auth_app = EXCLUDED.auth_app`,
-		e.workspace, name, baseURL, kind, auth.Secret, auth.Header, auth.Username, auth.App)
+		e.workspace, name, baseURL, kind, auth.Secret, auth.Header, auth.Username, auth.App, connKind)
 	return err
 }
 
@@ -288,10 +310,10 @@ func (e *Engine) Connection(ctx context.Context, name string) (Endpoint, error) 
 func (e *Engine) endpoint(ctx context.Context, q querier, workspace, name string) (Endpoint, error) {
 	ep := Endpoint{Connection: name}
 	err := q.QueryRow(ctx, `
-		SELECT c.base_url, w.slug, c.auth_kind, COALESCE(c.secret_ref, ''), COALESCE(c.auth_header, ''), COALESCE(c.auth_username, ''), COALESCE(c.auth_app, ''), c.allow_merge
+		SELECT c.kind, c.base_url, w.slug, c.auth_kind, COALESCE(c.secret_ref, ''), COALESCE(c.auth_header, ''), COALESCE(c.auth_username, ''), COALESCE(c.auth_app, ''), c.allow_merge
 		FROM connections c JOIN workspaces w ON w.id = c.workspace_id
 		WHERE c.workspace_id = $1::uuid AND c.name = $2`, workspace, name).
-		Scan(&ep.URL, &ep.Workspace, &ep.Auth.Kind, &ep.Auth.Secret, &ep.Auth.Header, &ep.Auth.Username, &ep.Auth.App, &ep.AllowMerge)
+		Scan(&ep.Kind, &ep.URL, &ep.Workspace, &ep.Auth.Kind, &ep.Auth.Secret, &ep.Auth.Header, &ep.Auth.Username, &ep.Auth.App, &ep.AllowMerge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ep, fmt.Errorf("connection %q: %w", name, ErrNotFound)
 	}
@@ -346,6 +368,15 @@ func (e *Engine) Publish(ctx context.Context, source []byte, by string) (*Publis
 	for i, h := range def.Hooks {
 		if _, err := e.endpoint(ctx, e.pool, e.workspace, h.Connection); err != nil {
 			return nil, fmt.Errorf("hooks[%d]: %w", i, err)
+		}
+	}
+	for i, n := range def.Notify {
+		to, err := e.endpoint(ctx, e.pool, e.workspace, n.Connection)
+		if err != nil {
+			return nil, fmt.Errorf("notify[%d]: %w", i, err)
+		}
+		if to.Kind != "slack" {
+			return nil, fmt.Errorf("notify[%d]: connection %q is a %s connection, not a Slack one", i, n.Connection, to.Kind)
 		}
 	}
 	for _, s := range def.Steps {
@@ -653,7 +684,10 @@ func (e *Engine) event(ctx context.Context, tx pgx.Tx, run *runRow, stepID, atte
 	if err := e.announce(ctx, tx, run); err != nil {
 		return err
 	}
-	return e.enqueueHooks(ctx, tx, run, stepID, seq, typ, actor, raw)
+	if err := e.enqueueHooks(ctx, tx, run, stepID, seq, typ, actor, raw); err != nil {
+		return err
+	}
+	return e.enqueueNotifications(ctx, tx, run, stepID, attemptID, seq, typ, actor, raw)
 }
 
 // wake records that a step is ready, so a worker can be woken.

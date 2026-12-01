@@ -84,7 +84,7 @@ erDiagram
 
 **`schedules`** — when each scheduled trigger of a workflow's live version is next due, with when it last fired and why it could not start a run if it could not. The rows are rewritten each time the workflow is published, and the sweep reads them.
 
-**`connections`** — a named third party, per workspace: its address, whether it is a plain HTTP address or an MCP server (with the tools it offered), and how Weir signs in to it. Signing in is a kind (`bearer`, `header`, `basic` or `github-app`) and `secret_ref`, a reference such as `env:GITHUB_TOKEN`. For a GitHub App, `auth_app` names the App and the secret is its private key. The secret itself is never stored here or anywhere else in the database: it is read from the server's environment or a file when a call is made, and a workspace can name only its own. A connection can also receive: `webhook` says how the third party signs what it sends (GitHub's scheme, or a general HMAC), again with only a reference to the shared secret. The sites a connection may reach are not recorded yet. `allow_merge` says whether a pull request may be merged through it; it is false unless whoever manages the connection sets it.
+**`connections`** — a named third party, per workspace: its address, whether it is a plain HTTP address, an MCP server (with the tools it offered) or a Slack workspace that notifications are posted to (with a bot token), and how Weir signs in to it. Signing in is a kind (`bearer`, `header`, `basic` or `github-app`) and `secret_ref`, a reference such as `env:GITHUB_TOKEN`. For a GitHub App, `auth_app` names the App and the secret is its private key. The secret itself is never stored here or anywhere else in the database: it is read from the server's environment or a file when a call is made, and a workspace can name only its own. A connection can also receive: `webhook` says how the third party signs what it sends (GitHub's scheme, or a general HMAC), again with only a reference to the shared secret. The sites a connection may reach are not recorded yet. `allow_merge` says whether a pull request may be merged through it; it is false unless whoever manages the connection sets it.
 
 **`tiers`** — named model sizes: provider, model, effort and context size.
 
@@ -180,7 +180,7 @@ erDiagram
 
 ## Getting things out and in
 
-**`outbox`** — written in the same transaction as the event it follows. Kinds are `wake` (a step is runnable), `hook` (notify a third party) and `event` (publish to a bus). A dispatcher delivers rows and marks them done. A lost wake-up is recovered by the sweep.
+**`outbox`** — written in the same transaction as the event it follows. Kinds are `wake` (a step is runnable), `hook` (notify a third party), `notify` (post a message to a chat channel a workflow named) and `event` (publish to a bus; designed, not built). A dispatcher delivers rows and marks them done. A `hook` or `notify` row that fails is tried again with a growing wait (`attempts`, `next_at`, `last_error`) and given up on after eight attempts (`failed_at`). A `notify` row's payload names the connection and the channel, never the token. A lost wake-up is recovered by the sweep.
 
 **`hook_deliveries`** — each delivery attempt of a hook: the signature id, the response code, and when to retry.
 

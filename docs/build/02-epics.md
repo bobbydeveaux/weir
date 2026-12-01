@@ -6,7 +6,7 @@ The goal is a version that runs locally, supports all five step kinds, and can b
 
 ## Where it stands
 
-Updated 24 November 2026. This file is the project's to-do list. Tick an item in the same change that finishes it.
+Updated 1 December 2026. This file is the project's to-do list. Tick an item in the same change that finishes it.
 
 A real workflow has run end to end from the command line with the Claude command line doing the model steps: a support message was classified, a reply drafted, the requester refused when she tried to approve it, and the reply sent after someone else approved. The run cost $0.0006.
 
@@ -30,7 +30,7 @@ Since then two real applications have run on it. The second is a live applicatio
 | 13 API and command line | Mostly done | Sign-in for people (the console takes a key today); a published API description; logs and metrics; the newer endpoints on the command line |
 | 14 Examples and conformance | Started | Two more examples; tests for all three; the conformance suite; tests for the 37 requirements in `openspec/specs/` that have none. Two real applications have run on Weir, which the plan did not ask for; the second is not switched over |
 | 15 Release | Started | The repository is public. No tagged version yet |
-| 16 Pipes | Started | GitHub is the first: signed webhooks in, tools, a GitHub App to sign in with, a checkout and a commit that opens a pull request, proven against the real GitHub. Left: the package format, Slack, and connecting from the console |
+| 16 Pipes | Started | GitHub is the first: signed webhooks in, tools, a GitHub App to sign in with, a checkout and a commit that opens a pull request, proven against the real GitHub. Slack is started: a workflow posts its runs' updates to channels of its own, tested against a stand-in. Left: the package format, messages from Slack and a tool to post, and connecting from the console |
 | 17 Running in the cloud | Started | Images, a Helm chart, and agents as Kubernetes Jobs or Cloud Run jobs are built. Nothing is deployed, and the Cloud Run launcher has not met the real service. Left: scale to zero, long steps off the request, guides for each cloud, AWS |
 | 18 Learning and authoring | Not started |  |
 
@@ -71,6 +71,7 @@ Since then two real applications have run on it. The second is a live applicatio
 | Go module path | `github.com/bobbydeveaux/weir` |
 | Every model call goes through Weir | A step that calls a model is an `ai` or `decide` step, so that the prompt, the model, the tools, the budget and the record are Weir's. Where the agent runs is a setting |
 | Where an agent runs | In a container of its own, with every tool and nothing in reach worth stealing. That is the baseline for an agent that does real work, not an extra. The container talks only to Weir's API with the one-time token for its step; what it may reach on the network is the platform's to decide. Running beside the worker, inside a sandbox, stays for simple agents and for a laptop with no Docker |
+| How Weir tells people about a run | A `notify:` block per workflow, beside `hooks:`, rather than a kind of hook: a hook is a signed JSON body for an application, a notification is a sentence in a chat channel. Both use the outbox and its retries. Slack signs in with a bot token, not an incoming-webhook address, so one connection can post to many channels and the secret is named by reference. What a target may post about is a closed list, and `task.waiting` names a `step.waiting` for a person without adding an event. See `openspec/changes/archive/2026-12-01-issue-168-slack-notifications/design.md` |
 | Agents that work on a repository | Weir does it, rather than leaving each application to write its own harness, because the harness is the security-critical part. The engine stays general: it prepares a working directory through a registered handler, gives the agent a sandboxed shell, and keeps what changed. Everything that knows about git is in the GitHub Pipe, as deterministic code: check out before, commit from a fresh clone after. An agent never holds a token that can write |
 
 ## Order of work
@@ -322,7 +323,8 @@ A Pipe is one package per third party: its connection, the events it sends in, t
 - [x] Isolated agents: a working directory of more than 30 MB can be sent to an agent in a container. `WEIR_AGENT_MAX_ARCHIVE_MB` sets the limit (1024 MB with a bucket, 30 MB without), the directory is packed as it is sent and not held in memory, and a file store takes that one file with a limit of its own (#165)
 - [ ] GitHub Pipe: wake a step that waits on checks when GitHub's webhook arrives (#156)
 - [ ] Mark text that comes from outside, such as a failed check's log, and keep it marked inside a prompt (#157)
-- [ ] The Slack Pipe: messages in, and a tool to post (#53)
+- [x] Slack Pipe, outbound: a connection of kind `slack` signs in with a bot token, named by reference. A workflow's `notify:` names a Slack connection, a channel and what to post about (`run.*` moments, `step.failed`, `task.waiting`, `task.escalated`), so each workflow posts to channels of its own. Publishing refuses an unknown connection, one that is not Slack, and anything else under `on`. Messages are queued with their event, posted by the worker with `chat.postMessage`, retried as hooks are, never change the run, and are listed in the run's record. The console shows a workflow's targets. Tested against a stand-in for Slack's API, not the real one; `Retry-After` is not honoured; no threads and no message per step (#168)
+- [ ] The Slack Pipe: messages in, and a tool to post. Posting a workflow's updates is done (#168); this is what is left (#53)
 - [ ] Connecting a Pipe from the console by signing in to the third party (#54)
 
 ### 17. Running in the cloud

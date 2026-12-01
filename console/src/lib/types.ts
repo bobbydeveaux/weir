@@ -174,6 +174,15 @@ export interface Spec {
 	triggers?: Json;
 	tiers?: Json;
 	hooks?: Json;
+	/** Where the workflow posts updates about its runs: a Slack connection, a channel, and what to post about. */
+	notify?: NotifyTarget[];
+}
+
+export interface NotifyTarget {
+	connection: string;
+	/** A channel's name such as #platform-deploys, or its id. */
+	channel: string;
+	on: string[];
 }
 
 export interface DefinitionVersion {
@@ -409,7 +418,7 @@ export interface TemplateDetail {
 
 export interface Connection {
 	name: string;
-	/** "http" for a plain address, "mcp" for an MCP server that brings tools. */
+	/** "http" for a plain address, "mcp" for an MCP server that brings tools, "slack" for a Slack workspace notifications are posted to. */
 	kind: string;
 	base_url: string;
 	/** For an MCP connection: every tool is treated as a read. */

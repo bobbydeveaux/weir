@@ -192,6 +192,31 @@
 									max={220}
 								/>
 							{/if}
+							{#if d.spec.notify?.length}
+								<h2>Notifications</h2>
+								<table class="table">
+									<thead>
+										<tr>
+											<th>Channel</th>
+											<th>Through</th>
+											<th>Posts about</th>
+										</tr>
+									</thead>
+									<tbody>
+										{#each d.spec.notify as n, i (i)}
+											<tr>
+												<td class="mono"><b>{n.channel}</b></td>
+												<td class="mono">{n.connection}</td>
+												<td>
+													{#each n.on as on (on)}
+														<span class="tag mono">{on}</span>{' '}
+													{/each}
+												</td>
+											</tr>
+										{/each}
+									</tbody>
+								</table>
+							{/if}
 							{#if d.spec.tiers !== undefined || d.spec.budget?.minutes}
 								<h2>Accepted, not yet enforced</h2>
 								<Json

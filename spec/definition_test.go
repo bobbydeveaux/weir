@@ -227,3 +227,32 @@ steps:
 		}
 	}
 }
+
+func TestNotifyTargetsAreChecked(t *testing.T) {
+	with := func(notify string) error {
+		def, err := Parse([]byte(valid + "notify:\n" + notify))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		return def.Validate(ValidateOptions{})
+	}
+	for _, ok := range []string{
+		"  - { connection: chat, channel: \"#platform-deploys\", on: [run.started, task.waiting, run.failed] }\n",
+		"  - { connection: chat, channel: C0123456789, on: [task.escalated] }\n",
+	} {
+		if err := with(ok); err != nil {
+			t.Errorf("%s refused: %v", ok, err)
+		}
+	}
+	for want, bad := range map[string]string{
+		"needs a connection":              "  - { channel: \"#x\", on: [run.failed] }\n",
+		"must be a channel's name":        "  - { connection: chat, channel: platform-deploys, on: [run.failed] }\n",
+		"at least one thing":              "  - { connection: chat, channel: \"#x\" }\n",
+		"is not something Weir posts":     "  - { connection: chat, channel: \"#x\", on: [step.waiting] }\n",
+		"\"run.*\" is not something Weir": "  - { connection: chat, channel: \"#x\", on: [run.*] }\n",
+	} {
+		if err := with(bad); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want an error saying %q", bad, err, want)
+		}
+	}
+}

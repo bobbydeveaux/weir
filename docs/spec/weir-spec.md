@@ -48,6 +48,7 @@ The contract has sixteen nouns. Everything else in the engine is built from them
 | Token | An unguessable handle issued per attempt. Whoever returns it with a result completes the step. |
 | Event | An append-only record of something that happened to a run, step or attempt. The event log is the audit trail. |
 | Hook | An outbound notification Weir sends to another system when a named event occurs. |
+| Notify target | A chat channel a workflow posts its runs' updates to, through a Slack connection, for the moments it names. |
 | Connection | A named set of credentials and an address for a third party, held outside the definition. |
 | Handler | Registered code that a deterministic step calls by name. |
 | Tier | A named model size: a model, an effort level and a context size. The AI gateway picks a tier for each call. |
@@ -369,6 +370,17 @@ Weir talks to other systems in both directions, and the two directions are separ
 **Inbound.** When an external step starts, Weir calls the third party and passes a callback address containing the attempt's token. The step then consumes nothing while it waits. When the third party calls back, Weir checks the token, validates the payload against the step's output schema, records the result, and starts the next step in the same transaction. A callback for a step that has timed out or been retried is refused, because the token has rotated.
 
 **Outbound.** A hook names an event and a connection. The events are `step.started`, `step.waiting`, `step.succeeded`, `step.failed`, `step.timed_out`, `run.started`, `run.succeeded` and `run.failed`. Each hook is written to an outbox in the same transaction as the event it reports, then delivered separately. Each delivery carries a signature and a unique delivery id so the receiver can verify it and ignore duplicates.
+
+**Messages to people.** A hook is for an application. A workflow that should tell people in a chat channel names a notify target instead: a Slack connection, a channel, and what to post about. Each workflow names its own, so one can post to `#platform-deploys` and another to `#security-alerts`. Built today:
+
+```yaml
+notify:
+  - connection: slack              # a connection of kind slack, which signs in with a bot token
+    channel: "#platform-deploys"   # a channel's name, or its id
+    on: [run.started, task.waiting, run.succeeded, run.failed]
+```
+
+`on` is chosen from `run.started`, `run.succeeded`, `run.failed`, `run.cancelled`, `run.blocked`, `run.resumed`, `step.failed`, `task.waiting` and `task.escalated`. Each is an event in the run's log, except `task.waiting`, which is a `step.waiting` event where the step waits for a person. A message is queued and retried as a hook is, and never changes the run. Messages from a channel into Weir, threads and per-step messages are not built.
 
 A step that must call a third party and wait for the answer is an `external` step. A notification that nobody waits on is a hook. A deterministic step that needs to tell a third party it has finished uses a `step.succeeded` hook.
 
