@@ -11,13 +11,13 @@
 
 ## 2. The MCP endpoint (second pull request)
 
-- [ ] 2.1 `/mcp`: `initialize`, `tools/list` and `tools/call` over streamable HTTP, behind the API's key check and prefix, with `WEIR_MCP` as `on`, `drafts` or `off`
-- [ ] 2.2 The contract written out from the tables publishing checks against, with an example that the tests check
-- [ ] 2.3 `weir_catalogue`, `weir_get_workflow` and `weir_get_template`, with no secret's name in what they return
-- [ ] 2.4 `weir_check_draft`, `weir_save_draft`, `weir_list_drafts`, `weir_get_draft` and `weir_discard_draft`, on the engine's own functions
-- [ ] 2.4a `weir_publish_draft`: an id and nothing else, the publisher's role, and the version marked as published through `/mcp`
-- [ ] 2.5 Tests for each requirement of `mcp-server`: the ten tools and no other, each role, drafts-only, the two workspaces
-- [ ] 2.6 Prove it with a real client: connect a chat assistant, ask for a workflow in plain words, save a draft as a proposer, and publish it from chat as a writer
+- [x] 2.1 `/mcp`: `initialize`, `tools/list` and `tools/call` over streamable HTTP, behind the API's key check and prefix, with `WEIR_MCP` as `on`, `drafts` or `off`
+- [x] 2.2 The contract written out from the tables publishing checks against, with an example that the tests check
+- [x] 2.3 `weir_catalogue`, `weir_get_workflow` and `weir_get_template`, with no secret's name in what they return
+- [x] 2.4 `weir_check_draft`, `weir_save_draft`, `weir_list_drafts`, `weir_get_draft` and `weir_discard_draft`, on the engine's own functions
+- [x] 2.4a `weir_publish_draft`: an id and nothing else, the publisher's role, and the version marked as published through `/mcp`
+- [x] 2.5 Tests for each requirement of `mcp-server`: the ten tools and no other, each role, drafts-only, the two workspaces
+- [x] 2.6 Prove it with a real client: connect a chat assistant, ask for a workflow in plain words, save a draft as a proposer, and publish it from chat as a writer
 
 ## 3. The console (third pull request)
 

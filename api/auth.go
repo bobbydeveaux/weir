@@ -107,8 +107,10 @@ func refuse(p *principal, r *http.Request) string {
 		return "only the admin key can create a workspace"
 	case strings.HasPrefix(r.URL.Path, "/v1/keys") && p.role != engine.RoleAdmin:
 		return "managing keys needs a key with the admin role"
-	case reading, r.URL.Path == "/v1/definitions/check":
-		// Checking a definition stores nothing, so anyone who may read may check.
+	case reading, r.URL.Path == "/v1/definitions/check", r.URL.Path == "/mcp":
+		// Checking a definition stores nothing, so anyone who may read may
+		// check. A chat assistant's request says what it wants inside its
+		// body, so each tool checks the role itself.
 		return ""
 	case p.role == engine.RoleReader:
 		return "this key can only read"

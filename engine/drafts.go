@@ -418,3 +418,23 @@ func (e *Engine) Draft(ctx context.Context, id string) (json.RawMessage, error) 
 				WHERE d.workspace_id = f.workspace_id AND d.namespace = f.namespace AND d.name = f.name) AS live_version
 		FROM drafts f WHERE f.id = $1::uuid AND f.workspace_id = $2::uuid`, id, e.workspace)
 }
+
+// Catalogue returns what the workspace has to build a workflow with: its
+// connections, its templates at their newest version, and its workflows at
+// their live version. Of a connection it gives the name, the kind and the
+// address, and nothing about how Weir signs in to it.
+func (e *Engine) Catalogue(ctx context.Context) (json.RawMessage, error) {
+	return e.one(ctx, "catalogue", `
+		SELECT
+			(SELECT COALESCE(jsonb_agg(jsonb_build_object('name', c.name, 'kind', c.kind, 'address', c.base_url) ORDER BY c.name), '[]'::jsonb)
+				FROM connections c WHERE c.workspace_id = $1::uuid) AS connections,
+			(SELECT COALESCE(jsonb_agg(jsonb_build_object('key', t.key, 'version',
+					(SELECT max(v.version) FROM template_versions v WHERE v.template_id = t.id)) ORDER BY t.key), '[]'::jsonb)
+				FROM templates t WHERE t.workspace_id = $1::uuid) AS templates,
+			(SELECT COALESCE(jsonb_agg(jsonb_build_object('namespace', d.namespace, 'name', d.name, 'live_version', v.version)
+					ORDER BY d.namespace, d.name), '[]'::jsonb)
+				FROM definitions d
+				JOIN aliases a ON a.definition_id = d.id AND a.name = 'live'
+				JOIN definition_versions v ON v.id = a.version_id
+				WHERE d.workspace_id = $1::uuid) AS workflows`, e.workspace)
+}

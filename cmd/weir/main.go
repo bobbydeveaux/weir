@@ -93,6 +93,8 @@ Environment:
                      Header a sign-in proxy sets to say who is asking. That person needs no key.
                      Only safe where nothing but the proxy can reach this server
   WEIR_API_PREFIX    A path the API also answers under, such as /api, for a proxy that needs one
+  WEIR_MCP           What a chat assistant may do at /mcp: on (whatever its key's role allows, the
+                     default), drafts (the same, but nothing is published) or off
   WEIR_BLOB_URL      Where files are kept: s3://bucket, gs://bucket, azblob://container or
                      file:///directory (default: in Postgres)
   WEIR_ID_TOKENS     google: let a connection of kind id-token sign in as this server (Google Cloud only)
@@ -392,6 +394,9 @@ func (a *app) serve([]string) error {
 	access := "API keys are required"
 	if adminKey == "" {
 		access = "WARNING: no WEIR_ADMIN_KEY is set, so anyone who can reach this API can do anything"
+	}
+	if err := mcpMode(a.getenv("WEIR_MCP")); err != nil {
+		return err
 	}
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: api.New(eng, a.reg, a.apiOptions(adminKey)...), ReadHeaderTimeout: 10 * time.Second}
 	errs := make(chan error, 2)
@@ -812,6 +817,15 @@ func (a *app) key(args []string) error {
 	return nil
 }
 
+// mcpMode checks WEIR_MCP, which says what a chat assistant may do at /mcp.
+func mcpMode(setting string) error {
+	switch setting {
+	case "", api.MCPOn, api.MCPDrafts, api.MCPOff:
+		return nil
+	}
+	return fmt.Errorf("WEIR_MCP is %q, and it must be on, drafts or off", setting)
+}
+
 // apiOptions reads how the API is to be reached: with which key, behind which
 // proxy, and whether it serves the console as well.
 func (a *app) apiOptions(adminKey string) []api.Option {
@@ -833,6 +847,9 @@ func (a *app) apiOptions(adminKey string) []api.Option {
 	}
 	if console != "" {
 		opts = append(opts, api.WithConsoleURL(console))
+	}
+	if mode := a.getenv("WEIR_MCP"); mode != "" {
+		opts = append(opts, api.WithMCP(mode))
 	}
 	return opts
 }

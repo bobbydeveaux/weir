@@ -22,6 +22,19 @@ func WithConsoleURL(address string) Option {
 	return func(s *server) { s.consoleURL = strings.TrimRight(address, "/") }
 }
 
+// How much a chat assistant may do through /mcp.
+const (
+	MCPOn     = "on"     // everything the caller's role allows
+	MCPDrafts = "drafts" // the same, except that nothing is published
+	MCPOff    = "off"    // /mcp does not answer
+)
+
+// WithMCP says how much a chat assistant may do through /mcp. Left out, it
+// may do everything the caller's role allows.
+func WithMCP(mode string) Option {
+	return func(s *server) { s.mcpMode = mode }
+}
+
 // WithPrefix makes the API answer under prefix as well as at the root, for a
 // proxy that only passes on addresses under a path of its own, such as /api.
 func WithPrefix(prefix string) Option {
@@ -79,7 +92,7 @@ func consoleOr(dir string, api http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		reading := r.Method == http.MethodGet || r.Method == http.MethodHead
-		if !reading || p == "/healthz" || p == "/v1" || strings.HasPrefix(p, "/v1/") {
+		if !reading || p == "/healthz" || p == "/mcp" || p == "/v1" || strings.HasPrefix(p, "/v1/") {
 			api.ServeHTTP(w, r)
 			return
 		}

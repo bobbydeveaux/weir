@@ -415,7 +415,7 @@ func validateDecide(s *Step, at string, add func(string, ...any)) {
 	if s.Provider != "" && !slices.Contains(DecideProviders, s.Provider) {
 		add("%s: provider %q is not known; it must be one of %s", at, s.Provider, strings.Join(DecideProviders, ", "))
 	}
-	forbid(s, at, add, "decide", fieldsExcept("template", "labels", "confidence", "default", "tier", "provider", "describe"))
+	forbid(s, at, add, "decide", fieldsExcept(KindFields[KindDecide]...))
 }
 
 func validateAI(s *Step, at string, opts ValidateOptions, add func(string, ...any)) {
@@ -479,7 +479,7 @@ func validateAI(s *Step, at string, opts ValidateOptions, add func(string, ...an
 			add("%s: a step with a workspace cannot also list files; what it needs must be in the directory it is given", at)
 		}
 	}
-	forbid(s, at, add, "ai", fieldsExcept("prompt", "tier", "tools", "budget", "files", "writes", "shell", "workspace"))
+	forbid(s, at, add, "ai", fieldsExcept(KindFields[KindAI]...))
 }
 
 func validateDeterministic(s *Step, at string, opts ValidateOptions, add func(string, ...any)) {
@@ -496,7 +496,7 @@ func validateDeterministic(s *Step, at string, opts ValidateOptions, add func(st
 			add("%s: %s", at, problem)
 		}
 	}
-	forbid(s, at, add, "deterministic", fieldsExcept("handler"))
+	forbid(s, at, add, "deterministic", fieldsExcept(KindFields[KindDeterministic]...))
 }
 
 func validateHuman(s *Step, at string, add func(string, ...any)) {
@@ -517,7 +517,7 @@ func validateHuman(s *Step, at string, add func(string, ...any)) {
 	if len(s.Escalate) > 0 && s.Timeout == "" {
 		add("%s: a human step with an escalation chain must also set a timeout", at)
 	}
-	forbid(s, at, add, "human", fieldsExcept("assign", "escalate", "outcomes"))
+	forbid(s, at, add, "human", fieldsExcept(KindFields[KindHuman]...))
 }
 
 func validateExternal(s *Step, at string, add func(string, ...any)) {
@@ -577,7 +577,7 @@ func validateExternal(s *Step, at string, add func(string, ...any)) {
 	default:
 		add("%s: resume must be callback, poll or event", at)
 	}
-	forbid(s, at, add, "external", fieldsExcept("connection", "call", "resume", "poll", "event", "when"))
+	forbid(s, at, add, "external", fieldsExcept(KindFields[KindExternal]...))
 }
 
 // Hook tells an application about moments in a run. Weir posts to Path on

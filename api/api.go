@@ -41,6 +41,9 @@ func New(eng *engine.Engine, reg *worker.Registry, opts ...Option) http.Handler 
 		reply(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /v1/definitions", s.publish)
+	if s.mcpMode != MCPOff {
+		mux.HandleFunc("/mcp", s.mcp)
+	}
 	mux.HandleFunc("POST /v1/definitions/check", s.check)
 	mux.HandleFunc("POST /v1/drafts", s.saveDraft)
 	mux.HandleFunc("GET /v1/drafts", s.raw(func(r *http.Request) (json.RawMessage, error) {
@@ -300,6 +303,8 @@ type server struct {
 	prefix string
 	// consoleURL is where people open the console.
 	consoleURL string
+	// mcpMode is how much a chat assistant may do through /mcp.
+	mcpMode string
 }
 
 // actor says who a request is made by. With authentication on, that is the
