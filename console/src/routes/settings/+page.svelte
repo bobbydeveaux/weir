@@ -89,7 +89,7 @@
 						{#each connections.data as c (c.name)}
 							<tr>
 								<td class="mono"><b class="k-external ext">{c.name}</b></td>
-								<td><span class="tag" class:live={c.kind === 'mcp'}>{c.kind === 'mcp' ? 'MCP' : 'HTTP'}</span></td>
+								<td><span class="tag" class:live={c.kind !== 'http'}>{c.kind === 'mcp' ? 'MCP' : c.kind === 'slack' ? 'Slack' : 'HTTP'}</span></td>
 								<td class="mono">{c.base_url}</td>
 								<td>
 									{#if c.kind === 'mcp'}

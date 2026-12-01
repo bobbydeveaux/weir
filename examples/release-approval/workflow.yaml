@@ -1,0 +1,47 @@
+# A release that a person must approve, with its progress posted to Slack.
+# Needs a connection called slack of kind slack: see the README beside this.
+weir: "0.1"
+namespace: examples
+name: release-approval
+
+input:
+  schema:
+    type: object
+    required: [service, version]
+    properties:
+      service: { type: string }
+      version: { type: string }
+
+notify:
+  # The team that ships hears about every release, and is asked to approve it.
+  - connection: slack
+    channel: "#platform-deploys"
+    on: [run.started, task.waiting, task.escalated, run.succeeded, run.failed, run.cancelled]
+  # A failure is also posted where on-call will see it.
+  - connection: slack
+    channel: "#platform-alerts"
+    on: [run.failed, run.blocked]
+
+steps:
+  - id: approve
+    kind: human
+    assign: { role: release_manager, not: run.requester }
+    outcomes: [approved, rejected]
+    timeout: 24h
+    escalate:
+      - { after: 4h, role: head_of_platform }
+    input:
+      question: '"Release " + input.service + " " + input.version + " to production?"'
+    next:
+      - when: outcome == "rejected"
+        go: stop
+
+  - id: release
+    kind: deterministic
+    handler: core.noop
+    end: true
+
+  - id: stop
+    kind: deterministic
+    handler: core.noop
+    end: true

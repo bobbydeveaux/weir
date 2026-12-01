@@ -48,6 +48,7 @@ Defining work:
   connection <name> <base-url>     Create or update a third party
                                    [--auth bearer|header|basic|github-app] [--secret env:NAME|file:name] [--app <id>]
                                    [--header <name>] [--username <name>] [--mcp] [--read-only] [--workspace default]
+                                   [--slack]: a Slack workspace, for notify:; base-url https://slack.com/api
                                    [--webhook github|hmac|none] [--webhook-secret env:NAME|file:name]
                                    [--webhook-header <name>] [--webhook-event-header <name>]
 
@@ -87,6 +88,8 @@ Environment:
                      The most a working directory may pack to and still be sent to an agent in a
                      container, in MB (default 1024 with WEIR_BLOB_URL, 30 without)
   WEIR_CONSOLE_DIR   Directory of the console's files, to serve the console from this server
+  WEIR_CONSOLE_URL   Where people open the console, for links in messages posted to Slack
+                     (default WEIR_PUBLIC_URL when WEIR_CONSOLE_DIR is set; otherwise no links)
   WEIR_PROXY_USER_HEADER
                      Header a sign-in proxy sets to say who is asking. That person needs no key.
                      Only safe where nothing but the proxy can reach this server
@@ -325,6 +328,11 @@ func (a *app) serve([]string) error {
 	// Agents on this machine reach their tools at the API's own address.
 	w := &worker.Worker{Engine: eng, Runner: r, Handlers: a.reg, ID: "weir-serve", CallbackURL: public,
 		ToolURL: "http://localhost" + cfg.HTTPAddr}
+	// The links in messages posted to chat. A server that serves the console
+	// itself serves it at its public address.
+	if w.ConsoleURL = a.getenv("WEIR_CONSOLE_URL"); w.ConsoleURL == "" && a.getenv("WEIR_CONSOLE_DIR") != "" {
+		w.ConsoleURL = public
+	}
 
 	// Where agents run. Beside this worker unless a launcher is named, in
 	// which case each runs in a container of its own, with every tool and
@@ -525,6 +533,7 @@ func (a *app) connection(args []string) error {
 	username := fs.String("username", "", "the user name, for --auth basic")
 	app := fs.String("app", "", "the GitHub App's client id or App id, for --auth github-app")
 	mcp := fs.Bool("mcp", false, "the address is an MCP server, whose tools join the workspace")
+	slack := fs.Bool("slack", false, "the connection is a Slack workspace that notifications are posted to; --secret names its bot token")
 	readOnly := fs.Bool("read-only", false, "with --mcp: treat every tool as a read")
 	hookKind := fs.String("webhook", "", "receive webhooks signed this way: github or hmac (none switches it off)")
 	hookSecret := fs.String("webhook-secret", "", "the shared secret the sender signs with, by reference")
@@ -544,7 +553,15 @@ func (a *app) connection(args []string) error {
 		return err
 	}
 	auth := engine.Auth{Kind: *kind, Secret: *secret, Header: *header, Username: *username, App: *app}
-	if *mcp {
+	if *slack {
+		if auth.Kind == "" {
+			auth.Kind = "bearer" // a bot token is the only way a Slack connection signs in
+		}
+		if err := eng.PutSlackConnection(a.ctx, pos[0], pos[1], auth); err != nil {
+			return err
+		}
+		fmt.Fprintf(a.out, "connection %s posts to Slack at %s\n", pos[0], pos[1])
+	} else if *mcp {
 		// Ask the server what it offers now, signed in as the connection.
 		to := engine.Endpoint{Connection: pos[0], URL: pos[1], Workspace: *workspace, Auth: auth}
 		if err := auth.Check(); err != nil {

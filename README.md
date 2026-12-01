@@ -32,9 +32,9 @@ Then follow [the support inbox example](examples/support-inbox), which classifie
 | `human` steps | An inbox, outcomes, timeouts, escalation, values sent with a decision, and a requester who cannot approve their own run |
 | `external` steps | Call a third party, then resume on a callback with a one-time token, or poll until a condition holds. A poll step that sets a `timeout` is stopped at it and fails with the error type `timeout`. The timeout is checked when a poll comes back, so the step can run over by up to one poll interval. Or wait for an event that is about this run, such as GitHub saying a pull request was merged |
 | Tools for agents | Every call goes through a proxy that checks it against the step's list and records it. Tools come from the server, from a workspace's MCP servers, and for GitHub |
-| Connections | A named address per workspace, HTTP or MCP, with a credential named by reference and never stored |
+| Connections | A named address per workspace, HTTP, MCP or Slack, with a credential named by reference and never stored |
 | Events in | An application reports what happened, or a third party posts a signed webhook; triggers start the workflows that want it, and steps that were waiting for it move on. A workflow can also start on a schedule |
-| Events out | Hooks to an application, signed if asked, retried up to eight times; and live streams of a run's events |
+| Events out | Hooks to an application, signed if asked, retried up to eight times; messages to a Slack channel chosen by each workflow, retried in the same way; and live streams of a run's events |
 | Failure | `block`, `cancel` and `continue`; undo handlers run in reverse; a blocked run can be resumed or cancelled |
 | Tokens | One per attempt, stored hashed. A late, repeated or made-up completion changes nothing |
 | Crashes | A worker that disappears loses its lease, and the step is run again |
@@ -91,6 +91,7 @@ To make one real call through the Claude command line: `WEIR_TEST_CLAUDE=1 go te
 | `WEIR_DATABASE_URL` | Postgres connection string | required, unless the database is given in parts |
 | `WEIR_HTTP_ADDR` | Address the API listens on | `:8080` |
 | `WEIR_PUBLIC_URL` | Address third parties use to reach the API | `http://localhost` plus the port |
+| `WEIR_CONSOLE_URL` | Where people open the console, for the links in messages posted to Slack. See "Posting to Slack" below | `WEIR_PUBLIC_URL` when `WEIR_CONSOLE_DIR` is set; otherwise messages have no links |
 | `WEIR_RUNNER` | How `ai` and `decide` steps run: `cli` or `fake`. `api` is accepted as a name and refused when the server starts: it is not built | `cli` |
 | `WEIR_TYPESAFE_KEY` | API key for Jev. When set, `decide` steps use Jev unless they name another provider | none |
 | `WEIR_GEMINI_API_KEY` | API key for Gemini Decisions, for `decide` steps with `provider: gemini-decision` | none |
@@ -758,6 +759,39 @@ Each signed hook carries two more headers:
 To check one: work out the same HMAC over the timestamp, a full stop and the exact bytes of the body; compare it with the header in constant time; and refuse the hook if the timestamp is more than a few minutes old. `Weir-Hook-Id` is the same on every attempt at one hook, so a receiver that has seen it can ignore a repeat.
 
 If the secret is not set on the server, the hook is not sent unsigned. It waits and is tried again, like any failed delivery, and the run's record says which variable to set.
+
+### Posting to Slack
+
+A workflow can post updates about its runs to Slack, and each workflow says which channel. One may post to `#platform-deploys` and another to `#security-alerts`, through the same connection.
+
+**Set up a Slack app once.** At api.slack.com/apps, make an app in your Slack workspace. Under "OAuth & Permissions", give its bot the scope `chat:write`, and `chat:write.public` as well if it should post to public channels it has not been invited to. Install it to the workspace, and copy the "Bot User OAuth Token", which starts `xoxb-`. In Slack, invite the app to each private channel it posts to (`/invite @your-app`).
+
+```bash
+export WEIR_SECRET__MY_APP__SLACK_BOT_TOKEN=xoxb-…        # given to the server by the platform
+weir connection slack https://slack.com/api --workspace my-app --slack --secret env:SLACK_BOT_TOKEN
+# connection slack posts to Slack at https://slack.com/api
+# it signs in with env:SLACK_BOT_TOKEN, read from WEIR_SECRET__MY_APP__SLACK_BOT_TOKEN, which is set
+```
+
+Over the API: `PUT /v1/connections/slack` with `{"kind": "slack", "auth": {"kind": "bearer", "secret": "env:SLACK_BOT_TOKEN"}}`. `base_url` may be left out, for Slack's own API.
+
+**Then say in each workflow where its messages go:**
+
+```yaml
+notify:
+  - connection: slack
+    channel: "#platform-deploys"   # or the channel's id, such as C0123456789, which survives a rename
+    on: [run.started, task.waiting, run.succeeded, run.failed]
+```
+
+`on` is chosen from `run.started`, `run.succeeded`, `run.failed`, `run.cancelled`, `run.blocked`, `run.resumed`, `step.failed`, `task.waiting` (a step is waiting for a person) and `task.escalated`. Publishing refuses a workflow whose target names a connection that does not exist or is not a Slack connection, something else under `on`, or no channel.
+
+- Each message names the workflow and its version, the run, and what happened: why a run or step failed; for a task, the step, who is asked, the outcomes they can choose, and what the step was given (cut short at 1,500 characters). With `WEIR_CONSOLE_URL`, the run and the task are links. Text from a run is escaped, so it cannot make a link or mention a channel.
+- A message is queued in the same transaction as the event it reports, and posted by the worker afterwards. It never holds a run up, and one that cannot be posted never changes the run.
+- A post that fails (an error, a status of 300 or more, or Slack answering `ok: false`) is tried again after 5 seconds, then 10, 20 and so on, and given up on after eight attempts. `GET /v1/runs/{id}/record` lists every notification with its channel, attempts, error, and when it was posted or given up on. The error says what to do for the common refusals, such as inviting the app to the channel.
+- The bot token is named by reference, read when a message is posted, and is never stored, logged, or put in an error.
+
+Not yet: messages from Slack into Weir, and a tool an agent can call to post (#53); a reply in a thread; a message for every step; an incoming-webhook address in place of a bot token; and waiting as long as Slack asks when it limits how often Weir may post (the usual growing wait is used).
 
 ### GitHub tools
 

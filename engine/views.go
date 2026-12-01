@@ -135,7 +135,12 @@ func (e *Engine) RunRecord(ctx context.Context, runID string) (json.RawMessage, 
 					'connection', o.payload->>'connection', 'path', o.payload->>'path', 'attempts', o.attempts,
 					'queued_at', o.created_at, 'delivered_at', o.delivered_at, 'failed_at', o.failed_at, 'error', o.last_error)
 					ORDER BY o.id), '[]'::jsonb)
-				FROM outbox o WHERE o.run_id = r.id AND o.kind = 'hook') AS hooks
+				FROM outbox o WHERE o.run_id = r.id AND o.kind = 'hook') AS hooks,
+			(SELECT COALESCE(jsonb_agg(jsonb_build_object('type', o.payload->>'type', 'step', o.payload->>'step',
+					'connection', o.payload->>'connection', 'channel', o.payload->>'channel', 'attempts', o.attempts,
+					'queued_at', o.created_at, 'delivered_at', o.delivered_at, 'failed_at', o.failed_at, 'error', o.last_error)
+					ORDER BY o.id), '[]'::jsonb)
+				FROM outbox o WHERE o.run_id = r.id AND o.kind = 'notify') AS notifications
 		FROM runs r JOIN definitions d ON d.id = r.definition_id JOIN definition_versions v ON v.id = r.definition_version_id
 		WHERE r.id = $1::uuid AND r.workspace_id = $2::uuid`, runID, e.workspace)
 }
