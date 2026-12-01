@@ -14,9 +14,10 @@ import (
 
 // The roles a key can hold. Each includes the ones before it.
 const (
-	RoleReader = "reader" // may read
-	RoleWriter = "writer" // may also publish, start, decide, resume and cancel
-	RoleAdmin  = "admin"  // may also manage the workspace's keys
+	RoleReader   = "reader"   // may read
+	RoleProposer = "proposer" // may also save a draft, and discard one it saved
+	RoleWriter   = "writer"   // may also publish, start, decide, resume and cancel
+	RoleAdmin    = "admin"    // may also manage the workspace's keys
 )
 
 // ErrBadKey means a key is unknown or has been revoked.
@@ -52,9 +53,9 @@ func hashKey(secret string) []byte {
 // is not stored and cannot be shown again.
 func (e *Engine) CreateKey(ctx context.Context, name, role string, actAs bool, by string) (secret string, key *Key, err error) {
 	switch role {
-	case RoleReader, RoleWriter, RoleAdmin:
+	case RoleReader, RoleProposer, RoleWriter, RoleAdmin:
 	default:
-		return "", nil, fmt.Errorf("a key's role is reader, writer or admin, not %q", role)
+		return "", nil, fmt.Errorf("a key's role is reader, proposer, writer or admin, not %q", role)
 	}
 	if name == "" {
 		return "", nil, errors.New("a key needs a name")

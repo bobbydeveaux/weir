@@ -349,7 +349,7 @@ Weir is designed to idle at zero. Today a worker polls, so one instance must sta
 Ways to make workflows better and easier to write, each with a person approving the change.
 
 - [ ] Propose a new prompt version from what approvers keep correcting, for a person to review and publish (#62)
-- [ ] Draft a workflow from a description in plain words, for a person to review and publish (#63)
+- [ ] Draft a workflow from a description in plain words, for a person to review and publish (#63). Built: checking a definition without publishing it, drafts over the API with the prompts they add, and the `proposer` role. Left: the MCP endpoint a chat assistant connects to, and the console's drafts pages
 
 ## The first real tenant: a feature factory on Weir
 

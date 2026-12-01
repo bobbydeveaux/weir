@@ -41,6 +41,14 @@ func New(eng *engine.Engine, reg *worker.Registry, opts ...Option) http.Handler 
 		reply(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /v1/definitions", s.publish)
+	mux.HandleFunc("POST /v1/definitions/check", s.check)
+	mux.HandleFunc("POST /v1/drafts", s.saveDraft)
+	mux.HandleFunc("GET /v1/drafts", s.raw(func(r *http.Request) (json.RawMessage, error) {
+		return s.in(r).Drafts(r.Context(), r.URL.Query().Get("state"))
+	}))
+	mux.HandleFunc("GET /v1/drafts/{id}", s.draft)
+	mux.HandleFunc("POST /v1/drafts/{id}/publish", s.publishDraft)
+	mux.HandleFunc("POST /v1/drafts/{id}/discard", s.discardDraft)
 	mux.HandleFunc("GET /v1/definitions", s.raw(func(r *http.Request) (json.RawMessage, error) { return s.in(r).Definitions(r.Context()) }))
 	mux.HandleFunc("GET /v1/definitions/{namespace}/{name}", s.raw(func(r *http.Request) (json.RawMessage, error) {
 		version, _ := strconv.Atoi(r.URL.Query().Get("version"))
@@ -290,6 +298,8 @@ type server struct {
 	console string
 	// prefix is a path the API also answers under.
 	prefix string
+	// consoleURL is where people open the console.
+	consoleURL string
 }
 
 // actor says who a request is made by. With authentication on, that is the
@@ -321,7 +331,8 @@ func fail(w http.ResponseWriter, err error) {
 		status = http.StatusForbidden
 	case errors.Is(err, worker.ErrToolFailed):
 		status = http.StatusUnprocessableEntity
-	case errors.Is(err, engine.ErrStaleToken), errors.Is(err, engine.ErrTaskClosed), errors.Is(err, engine.ErrNotBlocked), errors.Is(err, engine.ErrResultSent):
+	case errors.Is(err, engine.ErrStaleToken), errors.Is(err, engine.ErrTaskClosed), errors.Is(err, engine.ErrNotBlocked), errors.Is(err, engine.ErrResultSent),
+		errors.Is(err, engine.ErrDraftClosed), errors.Is(err, engine.ErrDraftStale):
 		status = http.StatusConflict
 	}
 	reply(w, status, map[string]string{"error": err.Error()})
@@ -374,12 +385,17 @@ func (s *server) publish(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	published := map[string]any{"namespace": out.Namespace, "name": out.Name, "version": out.Version,
+	reply(w, http.StatusCreated, published(out))
+}
+
+// published is the reply to a publish, of a definition or of a draft.
+func published(out *engine.Published) map[string]any {
+	body := map[string]any{"namespace": out.Namespace, "name": out.Name, "version": out.Version,
 		"not_yet_enforced": out.Unsupported}
 	if len(out.Warnings) > 0 {
-		published["warnings"] = out.Warnings
+		body["warnings"] = out.Warnings
 	}
-	reply(w, http.StatusCreated, published)
+	return body
 }
 
 func (s *server) template(w http.ResponseWriter, r *http.Request) {

@@ -164,28 +164,31 @@ func (e *Engine) Endpoint(ctx context.Context, runID, name string) (Endpoint, er
 	return e.endpoint(ctx, e.pool, workspace, name)
 }
 
-func (e *Engine) checkTools(ctx context.Context, def *spec.Definition) error {
+// toolErrors finds every tool a step lists that does not exist, or that is
+// listed as a read and can change things.
+func (e *Engine) toolErrors(ctx context.Context, def *spec.Definition) []error {
 	if e.ToolClass == nil {
 		return nil
 	}
+	var errs []error
 	for _, s := range def.Steps {
 		if s.Tools == nil {
 			continue
 		}
 		for _, name := range s.Tools.Read {
 			class, ok := e.toolClass(ctx, name)
-			if !ok {
-				return fmt.Errorf("step %s: tool %s: %w", s.ID, name, ErrNotFound)
-			}
-			if class != ToolRead {
-				return fmt.Errorf("step %s: tool %s can change things, so it must be listed under write, not read", s.ID, name)
+			switch {
+			case !ok:
+				errs = append(errs, fmt.Errorf("step %s: tool %s: %w", s.ID, name, ErrNotFound))
+			case class != ToolRead:
+				errs = append(errs, fmt.Errorf("step %s: tool %s can change things, so it must be listed under write, not read", s.ID, name))
 			}
 		}
 		for _, name := range s.Tools.Write {
 			if _, ok := e.toolClass(ctx, name); !ok {
-				return fmt.Errorf("step %s: tool %s: %w", s.ID, name, ErrNotFound)
+				errs = append(errs, fmt.Errorf("step %s: tool %s: %w", s.ID, name, ErrNotFound))
 			}
 		}
 	}
-	return nil
+	return errs
 }

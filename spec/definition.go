@@ -198,6 +198,19 @@ func Parse(source []byte) (*Definition, error) {
 	return &def, nil
 }
 
+// WellFormed reports whether source can be read as YAML at all, whatever it
+// holds. A definition with an unknown key is well formed, and not valid.
+func WellFormed(source []byte) error {
+	var any map[string]any
+	if err := yaml.Unmarshal(source, &any); err != nil {
+		return err
+	}
+	if any == nil {
+		return errors.New("it is empty")
+	}
+	return nil
+}
+
 // ValidateOptions supplies what Validate cannot know from the document alone.
 type ValidateOptions struct {
 	// HandlerExists reports whether a deterministic handler is registered.
@@ -221,6 +234,15 @@ var (
 // Validate checks every rule a definition must obey before it is published.
 // It returns all the problems it finds, not just the first.
 func (d *Definition) Validate(opts ValidateOptions) error {
+	if problems := d.Problems(opts); len(problems) > 0 {
+		return errors.New("definition is not valid:\n  - " + strings.Join(problems, "\n  - "))
+	}
+	return nil
+}
+
+// Problems lists every rule the definition breaks, each naming the step and
+// the field it is about. It is empty for a definition that is valid.
+func (d *Definition) Problems(opts ValidateOptions) []string {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
@@ -324,10 +346,7 @@ func (d *Definition) Validate(opts ValidateOptions) error {
 		}
 	}
 
-	if len(problems) > 0 {
-		return errors.New("definition is not valid:\n  - " + strings.Join(problems, "\n  - "))
-	}
-	return nil
+	return problems
 }
 
 func validateEnvelope(s *Step, at string, ids map[string]bool, add func(string, ...any)) {

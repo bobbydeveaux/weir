@@ -60,9 +60,9 @@ func (e *Engine) Definitions(ctx context.Context) (json.RawMessage, error) {
 func (e *Engine) Definition(ctx context.Context, namespace, name string, version int) (json.RawMessage, error) {
 	return e.one(ctx, "workflow "+namespace+"/"+name, `
 		SELECT d.namespace, d.name, d.created_at, shown.version, shown.source, shown.spec, shown.spec_hash,
-			shown.contract_version, shown.published_by, shown.published_at,
+			shown.contract_version, shown.published_by, shown.published_at, shown.draft_id, shown.published_via,
 			(SELECT jsonb_agg(jsonb_build_object('version', v.version, 'published_by', v.published_by, 'published_at', v.published_at,
-					'spec_hash', v.spec_hash, 'runs', (SELECT count(*) FROM runs r WHERE r.definition_version_id = v.id))
+					'spec_hash', v.spec_hash, 'draft_id', v.draft_id, 'published_via', v.published_via, 'runs', (SELECT count(*) FROM runs r WHERE r.definition_version_id = v.id))
 					ORDER BY v.version DESC)
 				FROM definition_versions v WHERE v.definition_id = d.id) AS versions,
 			(SELECT COALESCE(jsonb_agg(jsonb_build_object('name', a.name, 'version', v.version, 'updated_by', a.updated_by,

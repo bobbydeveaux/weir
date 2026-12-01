@@ -107,8 +107,24 @@ func refuse(p *principal, r *http.Request) string {
 		return "only the admin key can create a workspace"
 	case strings.HasPrefix(r.URL.Path, "/v1/keys") && p.role != engine.RoleAdmin:
 		return "managing keys needs a key with the admin role"
-	case !reading && p.role == engine.RoleReader:
+	case reading, r.URL.Path == "/v1/definitions/check":
+		// Checking a definition stores nothing, so anyone who may read may check.
+		return ""
+	case p.role == engine.RoleReader:
 		return "this key can only read"
+	case p.role == engine.RoleProposer && !suggesting(r.URL.Path):
+		return "this key can read and save drafts, and nothing else: publishing needs a key with the writer role"
 	}
 	return ""
+}
+
+// suggesting reports whether a path is one a proposer may write to: saving a
+// draft, and discarding one. Whose draft it may discard is the handler's to check.
+func suggesting(path string) bool {
+	if path == "/v1/drafts" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "/v1/drafts/")
+	id, action, _ := strings.Cut(rest, "/")
+	return ok && id != "" && action == "discard"
 }

@@ -76,6 +76,8 @@ Environment:
                      A file of certificate authorities to check the database's certificate against
   WEIR_HTTP_ADDR     Address the API listens on (default :8080)
   WEIR_PUBLIC_URL    Address third parties use to reach the API (default http://localhost:8080)
+  WEIR_CONSOLE_URL   Address people open the console at, for the link to a draft's review page
+                     (default WEIR_PUBLIC_URL when this server serves the console)
   WEIR_RUNNER        How ai and decide steps run: cli, api or fake (default cli)
   WEIR_ADMIN_KEY     Turns authentication on, and is the key that may do anything
   WEIR_ADMIN_KEY_FILE
@@ -822,6 +824,15 @@ func (a *app) apiOptions(adminKey string) []api.Option {
 	}
 	if prefix := a.getenv("WEIR_API_PREFIX"); prefix != "" {
 		opts = append(opts, api.WithPrefix(prefix))
+	}
+	// Where a draft's review page is. A server that serves the console
+	// itself has it at its own address.
+	console := a.getenv("WEIR_CONSOLE_URL")
+	if console == "" && a.getenv("WEIR_CONSOLE_DIR") != "" {
+		console = a.getenv("WEIR_PUBLIC_URL")
+	}
+	if console != "" {
+		opts = append(opts, api.WithConsoleURL(console))
 	}
 	return opts
 }

@@ -16,6 +16,12 @@ func WithConsole(dir string) Option {
 	return func(s *server) { s.console = dir }
 }
 
+// WithConsoleURL says where people open the console, so that a draft can be
+// given the address of its review page.
+func WithConsoleURL(address string) Option {
+	return func(s *server) { s.consoleURL = strings.TrimRight(address, "/") }
+}
+
 // WithPrefix makes the API answer under prefix as well as at the root, for a
 // proxy that only passes on addresses under a path of its own, such as /api.
 func WithPrefix(prefix string) Option {
