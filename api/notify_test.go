@@ -235,6 +235,16 @@ func TestEachWorkflowPostsToItsOwnSlackChannel(t *testing.T) {
 		t.Errorf("publishing examples/release-approval = %d", code)
 	}
 
+	// Another workspace cannot post through this workspace's connection.
+	call(t, b.srv.URL, "POST", "/v1/workspaces", "", `{"slug": "rival"}`, nil)
+	silent := releaseFlow[:strings.Index(releaseFlow, "notify:")] + releaseFlow[strings.Index(releaseFlow, "steps:"):]
+	if code := call(t, b.srv.URL, "POST", "/v1/definitions", "rival", silent, nil); code != http.StatusCreated {
+		t.Fatalf("the second workspace publishing the workflow without notify: = %d", code)
+	}
+	if code := call(t, b.srv.URL, "POST", "/v1/definitions", "rival", releaseFlow, nil); code == http.StatusCreated {
+		t.Error("a second workspace published a workflow that posts through the first workspace's Slack connection")
+	}
+
 	// The connection is listed as Slack, with the token's reference only.
 	var conns []map[string]any
 	call(t, b.srv.URL, "GET", "/v1/connections", "", "", &conns)
@@ -290,6 +300,9 @@ func TestEachWorkflowPostsToItsOwnSlackChannel(t *testing.T) {
 		t.Errorf("#security-alerts heard about the release: %q", alerts)
 	}
 
+	if code := call(t, b.srv.URL, "GET", "/v1/runs/"+release.ID+"/record", "rival", "", nil); code != http.StatusNotFound {
+		t.Errorf("a second workspace reading the run's notifications = %d, want 404", code)
+	}
 	rec := b.record(release.ID)
 	if len(rec.Notifications) != 3 {
 		t.Fatalf("the release's record lists %d notifications, want 3", len(rec.Notifications))
