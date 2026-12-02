@@ -3,8 +3,9 @@
 # so that nobody needs it installed and everyone, CI included, gets the same
 # answer: ./scripts/go-tool golangci-lint run ./...
 #
-# Each tool is built once into bin/tools/<tool>-<version>/ (bin/ is ignored by
-# git). A module is built only after `go mod download` has returned exactly
+# Each tool is built once into bin/tools/<tool>-<version>-<go version>/ (bin/
+# is ignored by git), so a new Go builds the tools again: one built with an
+# older Go cannot read a module that needs a newer one. A module is built only after `go mod download` has returned exactly
 # the h1: hashes pinned here, the ones the checksum database publishes for
 # that version (https://sum.golang.org/lookup/<module>@<version>); its own
 # dependencies are then checked against its go.sum by `go install`. pulse is
@@ -14,6 +15,10 @@
 #
 # To move a tool to a new version, change its version and both hashes
 # together, in a pull request of their own.
+#
+# Exit 75 means the tool could not be fetched or built (no network, say), as
+# distinct from whatever the tool itself exits with. A module whose hashes
+# are not the pinned ones is exit 1: that is never a reason to carry on.
 set -eu
 [ $# -ge 1 ] || { echo "usage: $0 golangci-lint|gofumpt|govulncheck|pulse [args...]" >&2; exit 2; }
 tool=$1
@@ -43,24 +48,35 @@ pulse)
 	;;
 esac
 
-dir="$root/bin/tools/$tool-$version"
+cannot() {
+	echo "go-tool: $*" >&2
+	exit 75
+}
+gover=$(cd "$root" && go env GOVERSION 2>/dev/null) || cannot "$tool cannot be built: there is no go on PATH"
+dir="$root/bin/tools/$tool-$version-$gover"
 bin="$dir/$tool"
 if [ ! -x "$bin" ]; then
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
 	if [ "$tool" = pulse ]; then
 		git init -q "$tmp/src"
-		git -C "$tmp/src" fetch -q --depth 1 "$repo" "$version"
+		git -C "$tmp/src" fetch -q --depth 1 "$repo" "$version" || cannot "pulse could not be fetched from $repo; not built"
 		git -C "$tmp/src" checkout -q FETCH_HEAD
 		got=$(git -C "$tmp/src" rev-parse HEAD)
 		[ "$got" = "$version" ] || { echo "go-tool: pulse checkout is $got, pinned $version; not built" >&2; exit 1; }
 		mkdir -p "$dir"
-		(cd "$tmp/src/app" && go build -trimpath -o "$bin" ./cmd/pulse)
+		(cd "$tmp/src/app" && go build -trimpath -o "$bin" ./cmd/pulse) || cannot "pulse could not be built"
 	else
-		got=$(cd "$tmp" && go mod download -json "$mod@$version" | awk -F'"' '$2 == "Sum" || $2 == "GoModSum" { printf "%s%s", sep, $4; sep = " " }')
+		# The download on its own first, so that one that fails is not
+		# reported as a module with the wrong hashes.
+		json=$(cd "$tmp" && go mod download -json "$mod@$version") || {
+			printf '%s\n' "$json" >&2
+			cannot "$mod@$version could not be downloaded; not installed"
+		}
+		got=$(printf '%s\n' "$json" | awk -F'"' '$2 == "Sum" || $2 == "GoModSum" { printf "%s%s", sep, $4; sep = " " }')
 		[ "$got" = "$sum" ] || { echo "go-tool: $mod@$version hashes to '$got', pinned '$sum'; not installed" >&2; exit 1; }
 		mkdir -p "$dir"
-		(cd "$tmp" && GOBIN="$dir" go install "$mod${pkg:+/$pkg}@$version")
+		(cd "$tmp" && GOBIN="$dir" go install "$mod${pkg:+/$pkg}@$version") || cannot "$mod@$version could not be built; not installed"
 	fi
 	rm -rf "$tmp"
 	trap - EXIT

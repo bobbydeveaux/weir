@@ -313,8 +313,9 @@ The first migration after these, `00021_…`, is the first one sqlfluff checks. 
 # so that nobody needs it installed and everyone, CI included, gets the same
 # answer: ./scripts/go-tool golangci-lint run ./...
 #
-# Each tool is built once into bin/tools/<tool>-<version>/ (bin/ is ignored by
-# git). A module is built only after `go mod download` has returned exactly
+# Each tool is built once into bin/tools/<tool>-<version>-<go version>/ (bin/
+# is ignored by git), so a new Go builds the tools again: one built with an
+# older Go cannot read a module that needs a newer one. A module is built only after `go mod download` has returned exactly
 # the h1: hashes pinned here, the ones the checksum database publishes for
 # that version (https://sum.golang.org/lookup/<module>@<version>); its own
 # dependencies are then checked against its go.sum by `go install`. pulse is
@@ -324,6 +325,10 @@ The first migration after these, `00021_…`, is the first one sqlfluff checks. 
 #
 # To move a tool to a new version, change its version and both hashes
 # together, in a pull request of their own.
+#
+# Exit 75 means the tool could not be fetched or built (no network, say), as
+# distinct from whatever the tool itself exits with. A module whose hashes
+# are not the pinned ones is exit 1: that is never a reason to carry on.
 set -eu
 [ $# -ge 1 ] || { echo "usage: $0 golangci-lint|gofumpt|govulncheck|pulse [args...]" >&2; exit 2; }
 tool=$1
@@ -353,24 +358,35 @@ pulse)
 	;;
 esac
 
-dir="$root/bin/tools/$tool-$version"
+cannot() {
+	echo "go-tool: $*" >&2
+	exit 75
+}
+gover=$(cd "$root" && go env GOVERSION 2>/dev/null) || cannot "$tool cannot be built: there is no go on PATH"
+dir="$root/bin/tools/$tool-$version-$gover"
 bin="$dir/$tool"
 if [ ! -x "$bin" ]; then
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' EXIT
 	if [ "$tool" = pulse ]; then
 		git init -q "$tmp/src"
-		git -C "$tmp/src" fetch -q --depth 1 "$repo" "$version"
+		git -C "$tmp/src" fetch -q --depth 1 "$repo" "$version" || cannot "pulse could not be fetched from $repo; not built"
 		git -C "$tmp/src" checkout -q FETCH_HEAD
 		got=$(git -C "$tmp/src" rev-parse HEAD)
 		[ "$got" = "$version" ] || { echo "go-tool: pulse checkout is $got, pinned $version; not built" >&2; exit 1; }
 		mkdir -p "$dir"
-		(cd "$tmp/src/app" && go build -trimpath -o "$bin" ./cmd/pulse)
+		(cd "$tmp/src/app" && go build -trimpath -o "$bin" ./cmd/pulse) || cannot "pulse could not be built"
 	else
-		got=$(cd "$tmp" && go mod download -json "$mod@$version" | awk -F'"' '$2 == "Sum" || $2 == "GoModSum" { printf "%s%s", sep, $4; sep = " " }')
+		# The download on its own first, so that one that fails is not
+		# reported as a module with the wrong hashes.
+		json=$(cd "$tmp" && go mod download -json "$mod@$version") || {
+			printf '%s\n' "$json" >&2
+			cannot "$mod@$version could not be downloaded; not installed"
+		}
+		got=$(printf '%s\n' "$json" | awk -F'"' '$2 == "Sum" || $2 == "GoModSum" { printf "%s%s", sep, $4; sep = " " }')
 		[ "$got" = "$sum" ] || { echo "go-tool: $mod@$version hashes to '$got', pinned '$sum'; not installed" >&2; exit 1; }
 		mkdir -p "$dir"
-		(cd "$tmp" && GOBIN="$dir" go install "$mod${pkg:+/$pkg}@$version")
+		(cd "$tmp" && GOBIN="$dir" go install "$mod${pkg:+/$pkg}@$version") || cannot "$mod@$version could not be built; not installed"
 	fi
 	rm -rf "$tmp"
 	trap - EXIT
@@ -378,7 +394,7 @@ fi
 exec "$bin" "$@"
 ```
 
-Tried on 2 December 2026: each tool built and ran, and a hash changed by one character stopped the install with `hashes to '…', pinned '…'; not installed`.
+Tried on 2 December 2026: each tool built and ran, and a hash changed by one character stopped the install with `hashes to '…', pinned '…'; not installed` (exit 1). With the module proxy unreachable it said the download failed and exited 75, which the agent hook takes as "not checked", not as a finding.
 
 ### `scripts/sqlfluff`
 
@@ -554,6 +570,14 @@ Wired in by stage 1. `.claude/hooks/go-style.sh`:
 # Anything else (not Go, another repository, no .golangci.yml, no Go or jq
 # on this machine) exits 0 silently, so it never gets in the way.
 #
+# "This repository" is the one the session was started in
+# ($CLAUDE_PROJECT_DIR) and its worktrees, not whichever repository the
+# edited file is in: the hook runs that checkout's scripts/go-tool, and a
+# clone of somebody else's code must never have its script run by an edit.
+#
+# A tool that cannot be built (no network, a proxy in the way) is not a
+# fault in the code, so the hook says so in one line and exits 0.
+#
 # The fast linters are those that need no type information: gocyclo,
 # gocognit, dupl, godot, misspell, nolintlint, ineffassign, and the gofumpt
 # and gci formatters. revive, staticcheck, errorlint and errname need the
@@ -576,17 +600,36 @@ esac
 dir="$(cd -P "$(dirname "$file")" 2>/dev/null && pwd -P)" || exit 0
 root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || exit 0
 root="$(cd -P "$root" && pwd -P)" || exit 0
+# The file's repository must be the session's own: the same git directory,
+# which every worktree of a repository shares.
+common() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
+[ -n "${CLAUDE_PROJECT_DIR:-}" ] || exit 0
+own="$(common "$CLAUDE_PROJECT_DIR")" || exit 0
+[ -n "$own" ] && [ "$(common "$root")" = "$own" ] || exit 0
 [ -f "$root/.golangci.yml" ] && [ -x "$root/scripts/go-tool" ] || exit 0
 file="$dir/$(basename "$file")"
 
-if ! out="$("$root/scripts/go-tool" gofumpt -w "$file" 2>&1)"; then
+# scripts/go-tool exits 75 when it could not build the tool.
+unbuilt() {
+	[ "$1" -eq 75 ] || return 1
+	printf 'go-style: not checked, because the tool could not be built:\n%s\n' "$2" >&2
+	exit 0
+}
+
+out="$("$root/scripts/go-tool" gofumpt -w "$file" 2>&1)"
+status=$?
+if [ "$status" -ne 0 ]; then
+	unbuilt "$status" "$out"
 	printf 'gofumpt -w %s failed:\n%s\n' "$file" "$out" >&2
 	exit 2
 fi
 
 pkg=".${dir#"$root"}"
 [ "$dir" = "$root" ] && pkg="."
-if ! out="$(cd "$root" && ./scripts/go-tool golangci-lint run --fast-only --allow-parallel-runners "$pkg" 2>&1)"; then
+out="$(cd "$root" && ./scripts/go-tool golangci-lint run --fast-only --allow-parallel-runners "$pkg" 2>&1)"
+status=$?
+if [ "$status" -ne 0 ]; then
+	unbuilt "$status" "$out"
 	printf 'golangci-lint run --fast-only %s (.golangci.yml, new code only) found this; fix it before carrying on:\n%s\n' "$pkg" "$out" >&2
 	exit 2
 fi

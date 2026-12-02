@@ -85,7 +85,9 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          # The newest 1.26, as in the jobs above.
+          go-version: "1.26"
+          check-latest: true
       - uses: actions/setup-node@v4
         with:
           node-version-file: console/.nvmrc
