@@ -128,7 +128,7 @@ A repository that builds, tests and runs with one command.
     - [x] `spec`: 6 functions split, with a test that pins every problem, its wording and its order (#179)
     - [x] `api`: 4 functions split; the closures inside New are named handlers, on the same routes in the same order (#180)
     - [x] `runner`: 3 functions split, with a test for the byte limit on what an agent changes (#181)
-    - [ ] `cmd/weir` (#182)
+    - [x] `cmd/weir`: 2 functions split, with new tests of every setting serve refuses and what it says at start-up (#182)
     - [ ] `internal` (#183)
   - [ ] Stage 5, the longer queries in `.sql` files (#184)
   - [ ] Stage 6, lint the whole codebase, and the pulse gate in `make check` (#185)
