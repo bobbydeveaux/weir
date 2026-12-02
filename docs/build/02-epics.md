@@ -14,7 +14,7 @@ Since then two real applications have run on it. The second is a live applicatio
 
 | Epic | State | What is left |
 | --- | --- | --- |
-| 0 Foundations | Mostly done | Go quality tooling: lint, a vulnerability check, a complexity gate and SQL lint. Built: the whole codebase is linted and under the complexity limits. Floors per package are still to come (#172) |
+| 0 Foundations | Mostly done | Go quality tooling: lint, a vulnerability check, a complexity gate and SQL lint. Built: the whole codebase is linted, under the complexity limits, and held to maintainability floors (#172) |
 | 1 Contract | Mostly done | A JSON Schema for definitions; type-checking expressions; the event and error catalogues |
 | 2 Storage | Done | |
 | 3 Definitions | Mostly done | Alias history; `weir versions` and `weir alias` |
@@ -118,7 +118,7 @@ A repository that builds, tests and runs with one command.
 - [x] Branches, commits and pull requests named after the issue they close (`feature/issue-0-…`, `#0: …`, and a closing line in the description), checked by CI on every pull request (#65)
 - [x] The naming examples use issue number 0, so that quoting the rule cannot close a real issue (#67)
 - [x] A plan for Go quality tooling, with the backlog measured on 2 December 2026: [Go quality tooling](05-go-quality-tooling.md). Agents get a `golang-style` skill (the Google Go Style Guide) in `.claude/skills/`. The agent hook that formats and lints each edit was proposed there and wired in under #174 (#171)
-- [ ] Go quality tooling, built in the stages that page gives, each stage an item below (#172)
+- [x] Go quality tooling, built in the stages that page gives, each stage an item below (#172)
   - [x] Stage 1, the tools on new code only: golangci-lint, govulncheck, sqlfluff and pulse, each pinned with its checksum and run through `scripts/go-tool` or `scripts/sqlfluff`; `make lint`, `lint-all`, `vuln`, `pulse` and `sqllint`, with `lint`, `vuln` and `sqllint` in `make check`; a `lint` job in CI and a weekly run; CI on the newest Go 1.26, where govulncheck finds nothing reachable (38 on 1.26.0); and the agent hook that formats and lints each Go file an agent edits. A pull request can no longer add a lint finding, a reachable vulnerability or a badly laid-out migration. pulse reports and does not fail. Not proven: the weekly workflow has not run on GitHub, and the `lint` job is not yet one of the checks `main` requires (#174)
   - [x] Stage 2, the correctness findings: all 11 fixed by hand. One is kept with a `//nolint` that says why: a tool's own error is told and not wrapped, so that a failed tool is never answered as a 404 (#175)
   - [x] Stage 3, the mechanical fixes: the 74 formatting and full-stop findings, made by the tools and nothing else. `make fmt` and the formatting check in `make check` and CI are now gofumpt and gci, on the whole codebase. What is left is complexity: 76 findings (#176)
@@ -132,7 +132,7 @@ A repository that builds, tests and runs with one command.
     - [x] `internal`: 2 functions split, with tests that pin what Unpack refuses and what Auth.Check says (#183)
   - [x] Stage 5, the longer queries in `.sql` files: the 31 queries that span five lines or more, and the usage summary with its two parts, are in `engine/sql/`, loaded with `go:embed`. Each holds the text it had in Go with the indentation taken off, checked when it was moved. sqlfluff checks that each parses as Postgres and has upper-case keywords, and leaves the hand layout alone; five files are left out, with the reason beside each in `.sqlfluffignore`. Shorter queries stay in Go (#184)
   - [x] Stage 6, the whole codebase: `make lint` and CI report every finding, not only those on changed lines, and there are none. The pulse gate (cyclomatic 15, cognitive 20) is in `make check` and the `lint` job, and the weekly run fails on a lint finding. `make lint-all` is gone, since `make lint` is now the same thing (#185)
-  - [ ] Stage 7, maintainability and duplication floors (#186)
+  - [x] Stage 7, floors: `make pulse` fails if the production code as a whole falls below a maintainability of 60 or rises above 6% duplication (68.5 and 5.2% when set), or if a package falls below its own floor (`scripts/pulse-floors`). Every package's floor is 60, the bottom of a B, except `agent`, which scored 53.8 and starts at 53. `worker` is at 60.1, so it has no room. Not done: pulse still reads its ignore file only from the directory it is given, so the script measures each package in a copy (#186)
 
 ### 1. The contract
 

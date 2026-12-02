@@ -1,6 +1,8 @@
 DATABASE_URL ?= postgres://weir:weir@localhost:54329/weir?sslmode=disable
 PULSE_MAX_CCN ?= 15
 PULSE_MAX_COGNITIVE ?= 20
+PULSE_MIN_MAINTAINABILITY ?= 60
+PULSE_MAX_DUPLICATION ?= 6
 
 .PHONY: help up down run migrate build test test-db fmt vet lint vuln pulse sqllint check spec hooks
 
@@ -40,9 +42,11 @@ lint: ## Lint the Go, the whole codebase (.golangci.yml)
 vuln: ## Known vulnerabilities reachable from the code (govulncheck, vuln.go.dev)
 	./scripts/go-tool govulncheck ./...
 
-pulse: ## Complexity per function: cyclomatic 15, cognitive 20, tests left out
+pulse: ## Complexity per function (15, 20), maintainability and duplication floors, tests left out
 	./scripts/go-tool pulse gate . --no-color --skip console \
-		--max-ccn $(PULSE_MAX_CCN) --max-cognitive $(PULSE_MAX_COGNITIVE)
+		--max-ccn $(PULSE_MAX_CCN) --max-cognitive $(PULSE_MAX_COGNITIVE) \
+		--min-maintainability $(PULSE_MIN_MAINTAINABILITY) --max-duplication $(PULSE_MAX_DUPLICATION)
+	./scripts/pulse-floors
 
 sqllint: ## Lint the SQL: new migrations, and the queries in engine/sql (sqlfluff, in Docker)
 	./scripts/sqlfluff lint engine/store/migrations engine/sql

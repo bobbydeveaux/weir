@@ -1,0 +1,52 @@
+#!/bin/sh
+# Checks that no package's maintainability has fallen below its floor, so
+# that a package graded B stays a B: ./scripts/pulse-floors
+#
+# pulse reads .pulseignore only from the directory it is given, so run on a
+# package it would count the tests. Each package is therefore measured in a
+# copy, with the repository's .pulseignore beside it (a line that names the
+# package, such as blob/blobtest/, has the package taken off). When pulse
+# learns to read the ignore file from the repository's root, this script
+# becomes one pulse command per package.
+#
+# The floors are below. A package starts at 60, the bottom of a B. One that
+# was lower when the floors were set (2 December 2026) starts at its own
+# score, rounded down, and its line says so. Raise a floor when a package
+# improves; lower one only with a reason in the pull request.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$root"
+
+floors='
+agent    53
+api      60
+blob     60
+cmd      60
+engine   60
+internal 60
+runner   60
+spec     60
+worker   60
+'
+# agent scored 53.8: one file, most of it a single run loop. It rises to 60
+# when that is split.
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+echo "$floors" | while read -r pkg floor; do
+	[ -n "$pkg" ] || continue
+	cp -R "$root/$pkg" "$tmp/$pkg"
+	sed "s|^$pkg/||" "$root/.pulseignore" > "$tmp/$pkg/.pulseignore"
+	if out=$(./scripts/go-tool pulse gate "$tmp/$pkg" --no-color --min-maintainability "$floor" 2>&1); then
+		score=$(printf '%s\n' "$out" | sed -n 's/.*Maintainability: *\([0-9.]*\).*/\1/p' | head -1)
+		printf '  ok    %-9s %s (floor %s)\n' "$pkg" "$score" "$floor"
+	else
+		printf '%s\n' "$out" | tail -8
+		printf '  BELOW %-9s its maintainability floor of %s\n' "$pkg" "$floor"
+		echo "$pkg" >> "$tmp/failed"
+	fi
+done
+if [ -s "$tmp/failed" ]; then
+	echo "pulse-floors: below its floor: $(tr '\n' ' ' < "$tmp/failed")" >&2
+	exit 1
+fi
