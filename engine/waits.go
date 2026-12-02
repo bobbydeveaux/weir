@@ -209,5 +209,8 @@ func (e *Engine) offerEvent(ctx context.Context, tx pgx.Tx, id string, ev inboun
 	if !ok {
 		return nil, nil
 	}
-	return &Resumed{RunID: run.id, Step: step.key}, e.takeEvent(ctx, tx, att, ev)
+	if err := e.takeEvent(ctx, tx, att, ev); err != nil {
+		return nil, err
+	}
+	return &Resumed{RunID: run.id, Step: step.key}, nil
 }
