@@ -5,15 +5,13 @@
 # builds golangci-lint v2.15.0, checked against its pinned checksum, so a
 # laptop and CI run the same version.
 #
-# issues.new-from-rev: origin/main reports only findings on lines a branch
-# changes, so a pull request cannot add any while the existing backlog is
-# paid down. It is removed once the backlog is gone, as
-# docs/build/05-go-quality-tooling.md says. `make lint-all` shows everything.
+# Every finding in the whole codebase is reported: the backlog measured in
+# docs/build/05-go-quality-tooling.md is paid down, so there is nothing to
+# leave out.
 version: "2"
 
 run:
-  # Paths are relative to the repository, wherever the config is read from
-  # (make lint-all reads a copy in bin/).
+  # Paths are relative to the repository, wherever the tool is run from.
   relative-path-mode: gitroot
 
 linters:
@@ -123,7 +121,6 @@ formatters:
         - prefix(github.com/bobbydeveaux/weir)
 
 issues:
-  new-from-rev: origin/main
   max-issues-per-linter: 0
   max-same-issues: 0
   # A function over both complexity limits is reported by both linters, not

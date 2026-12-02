@@ -14,7 +14,7 @@ Since then two real applications have run on it. The second is a live applicatio
 
 | Epic | State | What is left |
 | --- | --- | --- |
-| 0 Foundations | Mostly done | Go quality tooling: lint, a vulnerability check, a complexity gate and SQL lint. The tools run on new code; the backlog is not yet paid down (#172) |
+| 0 Foundations | Mostly done | Go quality tooling: lint, a vulnerability check, a complexity gate and SQL lint. Built: the whole codebase is linted and under the complexity limits. Floors per package are still to come (#172) |
 | 1 Contract | Mostly done | A JSON Schema for definitions; type-checking expressions; the event and error catalogues |
 | 2 Storage | Done | |
 | 3 Definitions | Mostly done | Alias history; `weir versions` and `weir alias` |
@@ -131,7 +131,7 @@ A repository that builds, tests and runs with one command.
     - [x] `cmd/weir`: 2 functions split, with new tests of every setting serve refuses and what it says at start-up (#182)
     - [x] `internal`: 2 functions split, with tests that pin what Unpack refuses and what Auth.Check says (#183)
   - [x] Stage 5, the longer queries in `.sql` files: the 31 queries that span five lines or more, and the usage summary with its two parts, are in `engine/sql/`, loaded with `go:embed`. Each holds the text it had in Go with the indentation taken off, checked when it was moved. sqlfluff checks that each parses as Postgres and has upper-case keywords, and leaves the hand layout alone; five files are left out, with the reason beside each in `.sqlfluffignore`. Shorter queries stay in Go (#184)
-  - [ ] Stage 6, lint the whole codebase, and the pulse gate in `make check` (#185)
+  - [x] Stage 6, the whole codebase: `make lint` and CI report every finding, not only those on changed lines, and there are none. The pulse gate (cyclomatic 15, cognitive 20) is in `make check` and the `lint` job, and the weekly run fails on a lint finding. `make lint-all` is gone, since `make lint` is now the same thing (#185)
   - [ ] Stage 7, maintainability and duplication floors (#186)
 
 ### 1. The contract

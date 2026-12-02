@@ -47,8 +47,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history, so that new-from-rev can compare with origin/main.
-          fetch-depth: 0
           persist-credentials: false
       - id: go
         uses: actions/setup-go@v5
@@ -66,7 +64,7 @@ jobs:
       - name: Formatting (gofumpt and gci, the whole codebase)
         run: |
           ./scripts/go-tool golangci-lint fmt --diff ./... || { echo "Formatting needed. Run make fmt"; exit 1; }
-      - name: golangci-lint (new code only)
+      - name: golangci-lint (the whole codebase)
         if: ${{ !cancelled() }}
         run: make lint
       - name: govulncheck (reachable vulnerabilities)
@@ -75,9 +73,9 @@ jobs:
       - name: sqlfluff (new migrations, and the queries in engine/sql)
         if: ${{ !cancelled() }}
         run: make sqllint
-      - name: pulse (a report until stage 6, then make pulse)
+      - name: pulse (cyclomatic 15, cognitive 20 per function)
         if: ${{ !cancelled() }}
-        run: ./scripts/go-tool pulse check . --no-color --skip console
+        run: make pulse
 
   spec:
     runs-on: ubuntu-latest
