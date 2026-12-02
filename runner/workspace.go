@@ -98,23 +98,32 @@ func describe(p string, d fs.DirEntry) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// kept gathers the files an agent changed, and holds them to the step's limit.
+type kept struct {
+	limit WriteLimit
+	files []File
+	total int64
+}
+
+// add keeps one more file, unless that would pass the limit on how many
+// files or how many bytes.
+func (k *kept) add(f File) error {
+	if k.limit.MaxFiles > 0 && len(k.files) >= k.limit.MaxFiles {
+		return fmt.Errorf("the agent changed more than %d files", k.limit.MaxFiles)
+	}
+	if k.total += int64(len(f.Data)); k.limit.MaxBytes > 0 && k.total > k.limit.MaxBytes {
+		return fmt.Errorf("the agent changed more than %d MB of files", k.limit.MaxBytes>>20)
+	}
+	k.files = append(k.files, f)
+	return nil
+}
+
 // changes returns the files in dir that were added, changed or deleted since
 // the snapshot was taken. Only ordinary files can be kept: a new or changed
 // link, or anything else that is not a file, is refused.
 func (t *tree) changes(dir string, limit WriteLimit) ([]File, error) {
-	var files []File
-	var total int64
+	out := kept{limit: limit}
 	seen := map[string]bool{}
-	add := func(f File) error {
-		if limit.MaxFiles > 0 && len(files) >= limit.MaxFiles {
-			return fmt.Errorf("the agent changed more than %d files", limit.MaxFiles)
-		}
-		if total += int64(len(f.Data)); limit.MaxBytes > 0 && total > limit.MaxBytes {
-			return fmt.Errorf("the agent changed more than %d MB of files", limit.MaxBytes>>20)
-		}
-		files = append(files, f)
-		return nil
-	}
 	err := t.walk(dir, func(name, p string, d fs.DirEntry) error {
 		seen[name] = true
 		clean, err := CleanPath(name)
@@ -135,7 +144,7 @@ func (t *tree) changes(dir string, limit WriteLimit) ([]File, error) {
 		if err != nil {
 			return err
 		}
-		return add(File{Name: clean, Data: data})
+		return out.add(File{Name: clean, Data: data})
 	})
 	if err != nil {
 		return nil, err
@@ -148,9 +157,9 @@ func (t *tree) changes(dir string, limit WriteLimit) ([]File, error) {
 	}
 	sort.Strings(gone)
 	for _, name := range gone {
-		if err := add(File{Name: name, Deleted: true}); err != nil {
+		if err := out.add(File{Name: name, Deleted: true}); err != nil {
 			return nil, err
 		}
 	}
-	return files, nil
+	return out.files, nil
 }
