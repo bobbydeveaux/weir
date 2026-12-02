@@ -31,6 +31,28 @@ func Literal(expr any) (string, bool) {
 // A next rule may send a run back to an earlier step. If no rule on the way
 // round tests a step's visit number, only the run's budget stops the loop.
 func (d *Definition) Warnings() []string {
+	to := d.routes()
+	var warnings []string
+	for u := range d.Steps {
+		for _, v := range to[u] {
+			if v > u {
+				continue
+			}
+			// u goes back to v. The loop is a way from v on to u.
+			path := d.path(to, v, u)
+			if path == nil || d.limited(path) {
+				continue
+			}
+			warnings = append(warnings, "the loop "+strings.Join(d.loopNames(path), " → ")+
+				" has no visit limit: no rule on it tests steps.<id>.visit, so only the run's budget stops it")
+		}
+	}
+	return warnings
+}
+
+// routes returns, for each step by position, the positions of the steps a run
+// may go to from it.
+func (d *Definition) routes() [][]int {
 	index := map[string]int{}
 	for i, s := range d.Steps {
 		index[s.ID] = i
@@ -49,27 +71,17 @@ func (d *Definition) Warnings() []string {
 			to[i] = append(to[i], i+1)
 		}
 	}
-	var warnings []string
-	for u := range d.Steps {
-		for _, v := range to[u] {
-			if v > u {
-				continue
-			}
-			// u goes back to v. The loop is a way from v on to u.
-			path := d.path(to, v, u)
-			if path == nil || d.limited(path) {
-				continue
-			}
-			names := make([]string, 0, len(path)+1)
-			for _, i := range path {
-				names = append(names, d.Steps[i].ID)
-			}
-			names = append(names, d.Steps[v].ID)
-			warnings = append(warnings, "the loop "+strings.Join(names, " → ")+
-				" has no visit limit: no rule on it tests steps.<id>.visit, so only the run's budget stops it")
-		}
+	return to
+}
+
+// loopNames returns the ids of the steps on a loop, in order, ending with the
+// step it comes back to.
+func (d *Definition) loopNames(path []int) []string {
+	names := make([]string, 0, len(path)+1)
+	for _, i := range path {
+		names = append(names, d.Steps[i].ID)
 	}
-	return warnings
+	return append(names, d.Steps[path[0]].ID)
 }
 
 // path returns the shortest way from one step to another, both included, or

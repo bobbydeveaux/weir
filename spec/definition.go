@@ -246,6 +246,27 @@ func (d *Definition) Problems(opts ValidateOptions) []string {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
+	d.validateDocument(add)
+	for i, h := range d.Hooks {
+		validateHook(i, h, add)
+	}
+	for i, t := range d.Triggers {
+		validateTrigger(i, t, add)
+	}
+
+	ids := d.stepIDs(add)
+	d.validateFileSteps(add)
+
+	for i := range d.Steps {
+		validateStep(&d.Steps[i], i, ids, opts, add)
+	}
+
+	return problems
+}
+
+// validateDocument checks what a definition says about itself, apart from
+// its hooks, triggers and steps.
+func (d *Definition) validateDocument(add func(string, ...any)) {
 	if d.Weir != ContractVersion {
 		add("weir: must be %q, got %q", ContractVersion, d.Weir)
 	}
@@ -258,48 +279,56 @@ func (d *Definition) Problems(opts ValidateOptions) []string {
 	if len(d.Steps) == 0 {
 		add("steps: a definition needs at least one step")
 	}
-	for i, h := range d.Hooks {
-		if h.Connection == "" || !strings.HasPrefix(h.Path, "/") {
-			add("hooks[%d]: needs a connection and a path starting with a slash", i)
-		}
-		if len(h.On) == 0 {
-			add("hooks[%d]: on must list at least one thing to report, such as run.succeeded", i)
-		}
-		if h.Secret != "" {
-			if err := secrets.CheckRef(h.Secret); err != nil {
-				add("hooks[%d]: secret: %v", i, err)
-			}
-		}
-		for _, on := range h.On {
-			if !hookPattern.MatchString(on) {
-				add("hooks[%d]: on %q must be a name such as run.succeeded, a family such as run.*, or *", i, on)
-			}
+}
+
+// validateHook checks the hook at position i.
+func validateHook(i int, h Hook, add func(string, ...any)) {
+	if h.Connection == "" || !strings.HasPrefix(h.Path, "/") {
+		add("hooks[%d]: needs a connection and a path starting with a slash", i)
+	}
+	if len(h.On) == 0 {
+		add("hooks[%d]: on must list at least one thing to report, such as run.succeeded", i)
+	}
+	if h.Secret != "" {
+		if err := secrets.CheckRef(h.Secret); err != nil {
+			add("hooks[%d]: secret: %v", i, err)
 		}
 	}
-	for i, t := range d.Triggers {
-		switch {
-		case t.Event != "" && t.Schedule != "":
-			add("triggers[%d]: a trigger has an event or a schedule, not both", i)
-		case t.Schedule != "":
-			if _, err := ParseSchedule(t.Schedule); err != nil {
-				add("triggers[%d]: schedule: %v", i, err)
-			}
-			if t.When != "" {
-				add("triggers[%d]: when applies to an event, not to a schedule", i)
-			}
-		case !eventPattern.MatchString(t.Event):
-			add("triggers[%d]: event %q must be lower-case words joined by dots, such as order.placed", i, t.Event)
+	for _, on := range h.On {
+		if !hookPattern.MatchString(on) {
+			add("hooks[%d]: on %q must be a name such as run.succeeded, a family such as run.*, or *", i, on)
+		}
+	}
+}
+
+// validateTrigger checks the trigger at position i.
+func validateTrigger(i int, t Trigger, add func(string, ...any)) {
+	switch {
+	case t.Event != "" && t.Schedule != "":
+		add("triggers[%d]: a trigger has an event or a schedule, not both", i)
+	case t.Schedule != "":
+		if _, err := ParseSchedule(t.Schedule); err != nil {
+			add("triggers[%d]: schedule: %v", i, err)
 		}
 		if t.When != "" {
-			if err := CheckExpression(t.When); err != nil {
-				add("triggers[%d]: when: %v", i, err)
-			}
+			add("triggers[%d]: when applies to an event, not to a schedule", i)
 		}
-		if err := checkMapping(t.Input); err != nil {
-			add("triggers[%d]: input: %v", i, err)
+	case !eventPattern.MatchString(t.Event):
+		add("triggers[%d]: event %q must be lower-case words joined by dots, such as order.placed", i, t.Event)
+	}
+	if t.When != "" {
+		if err := CheckExpression(t.When); err != nil {
+			add("triggers[%d]: when: %v", i, err)
 		}
 	}
+	if err := checkMapping(t.Input); err != nil {
+		add("triggers[%d]: input: %v", i, err)
+	}
+}
 
+// stepIDs returns the set of step ids, and reports any id that more than one
+// step uses.
+func (d *Definition) stepIDs(add func(string, ...any)) map[string]bool {
 	ids := map[string]bool{}
 	for _, s := range d.Steps {
 		if ids[s.ID] {
@@ -307,6 +336,12 @@ func (d *Definition) Problems(opts ValidateOptions) []string {
 		}
 		ids[s.ID] = true
 	}
+	return ids
+}
+
+// validateFileSteps checks that a step asking for another step's files names
+// a different step, and one that writes files.
+func (d *Definition) validateFileSteps(add func(string, ...any)) {
 	writers := map[string]bool{}
 	for _, s := range d.Steps {
 		writers[s.ID] = s.Writes != nil
@@ -322,31 +357,30 @@ func (d *Definition) Problems(opts ValidateOptions) []string {
 			}
 		}
 	}
+}
 
-	for i := range d.Steps {
-		s := &d.Steps[i]
-		at := fmt.Sprintf("steps[%d] (%s)", i, s.ID)
-		if !idPattern.MatchString(s.ID) {
-			add("%s: id must be lower-case letters, digits and underscores, starting with a letter", at)
-		}
-		validateEnvelope(s, at, ids, add)
-		switch s.Kind {
-		case KindDecide:
-			validateDecide(s, at, add)
-		case KindAI:
-			validateAI(s, at, opts, add)
-		case KindDeterministic:
-			validateDeterministic(s, at, opts, add)
-		case KindHuman:
-			validateHuman(s, at, add)
-		case KindExternal:
-			validateExternal(s, at, add)
-		default:
-			add("%s: kind %q is not one of decide, ai, deterministic, human, external", at, s.Kind)
-		}
+// validateStep checks the step at position i: its id, the envelope every kind
+// shares, and then the rules of its own kind.
+func validateStep(s *Step, i int, ids map[string]bool, opts ValidateOptions, add func(string, ...any)) {
+	at := fmt.Sprintf("steps[%d] (%s)", i, s.ID)
+	if !idPattern.MatchString(s.ID) {
+		add("%s: id must be lower-case letters, digits and underscores, starting with a letter", at)
 	}
-
-	return problems
+	validateEnvelope(s, at, ids, add)
+	switch s.Kind {
+	case KindDecide:
+		validateDecide(s, at, add)
+	case KindAI:
+		validateAI(s, at, opts, add)
+	case KindDeterministic:
+		validateDeterministic(s, at, opts, add)
+	case KindHuman:
+		validateHuman(s, at, add)
+	case KindExternal:
+		validateExternal(s, at, add)
+	default:
+		add("%s: kind %q is not one of decide, ai, deterministic, human, external", at, s.Kind)
+	}
 }
 
 func validateEnvelope(s *Step, at string, ids map[string]bool, add func(string, ...any)) {
@@ -360,16 +394,35 @@ func validateEnvelope(s *Step, at string, ids map[string]bool, add func(string, 
 			add("%s: timeout: %v", at, err)
 		}
 	}
-	if s.Retry != nil {
-		if s.Retry.Attempts < 1 {
-			add("%s: retry.attempts must be at least 1", at)
-		}
-		if s.Retry.Backoff != "" {
-			if _, err := ParseDuration(s.Retry.Backoff); err != nil {
-				add("%s: retry.backoff: %v", at, err)
-			}
+	validateRetry(s, at, add)
+	validateNext(s, at, ids, add)
+	if err := checkMapping(s.Input); err != nil {
+		add("%s: input: %v", at, err)
+	}
+	if s.Compensate != "" && s.Kind != KindDeterministic {
+		add("%s: compensate is only allowed on a deterministic step", at)
+	}
+}
+
+// validateRetry checks how many times a step is tried, and how long it waits
+// between tries.
+func validateRetry(s *Step, at string, add func(string, ...any)) {
+	if s.Retry == nil {
+		return
+	}
+	if s.Retry.Attempts < 1 {
+		add("%s: retry.attempts must be at least 1", at)
+	}
+	if s.Retry.Backoff != "" {
+		if _, err := ParseDuration(s.Retry.Backoff); err != nil {
+			add("%s: retry.backoff: %v", at, err)
 		}
 	}
+}
+
+// validateNext checks that each routing rule names a step that exists, and
+// that its condition compiles.
+func validateNext(s *Step, at string, ids map[string]bool, add func(string, ...any)) {
 	for j, n := range s.Next {
 		if !ids[n.Go] {
 			add("%s: next[%d].go names step %q, which does not exist", at, j, n.Go)
@@ -379,12 +432,6 @@ func validateEnvelope(s *Step, at string, ids map[string]bool, add func(string, 
 				add("%s: next[%d].when: %v", at, j, err)
 			}
 		}
-	}
-	if err := checkMapping(s.Input); err != nil {
-		add("%s: input: %v", at, err)
-	}
-	if s.Compensate != "" && s.Kind != KindDeterministic {
-		add("%s: compensate is only allowed on a deterministic step", at)
 	}
 }
 
@@ -428,6 +475,17 @@ func validateAI(s *Step, at string, opts ValidateOptions, add func(string, ...an
 	if s.Budget == nil || s.Budget.USD <= 0 {
 		add("%s: an ai step must declare a budget in usd", at)
 	}
+	validateFiles(s, at, add)
+	validateWrites(s, at, add)
+	validateShell(s, at, add)
+	validateWorkspace(s, at, opts, add)
+	forbid(s, at, add, "ai", fieldsExcept(KindFields[KindAI]...))
+}
+
+// validateFiles checks the form of each file an ai step asks for. Whether a
+// step it names writes files is checked across the whole definition, by
+// validateFileSteps.
+func validateFiles(s *Step, at string, add func(string, ...any)) {
 	for i, f := range s.Files {
 		if f.Step != "" {
 			// Files an earlier step produced. Nothing else may be set.
@@ -440,46 +498,69 @@ func validateAI(s *Step, at string, opts ValidateOptions, add func(string, ...an
 			add("%s: files[%d] needs either a step, or a connection, a path starting with a slash, and a plain name", at, i)
 		}
 	}
-	if w := s.Writes; w != nil {
-		if w.MaxFiles < 0 || w.MaxFiles > MaxWriteFiles {
-			add("%s: writes.max_files must be between 1 and %d", at, MaxWriteFiles)
-		}
-		if w.MaxMegabytes < 0 || w.MaxMegabytes > MaxWriteMegabytes {
-			add("%s: writes.max_megabytes must be between 1 and %d", at, MaxWriteMegabytes)
-		}
-		for name, rules := range map[string][]string{"only": w.Only, "never": w.Never} {
-			if len(rules) > MaxPathRules {
-				add("%s: writes.%s lists more than %d paths", at, name, MaxPathRules)
-			}
-			for _, rule := range rules {
-				if strings.TrimSpace(rule) == "" || strings.HasPrefix(rule, "!") || strings.HasPrefix(rule, "#") {
-					add("%s: writes.%s: %q is not a path pattern, such as *_test.go or billing/", at, name, rule)
-				}
-			}
+}
+
+// validateWrites checks the limits and the path rules on what an ai step may
+// write.
+func validateWrites(s *Step, at string, add func(string, ...any)) {
+	w := s.Writes
+	if w == nil {
+		return
+	}
+	if w.MaxFiles < 0 || w.MaxFiles > MaxWriteFiles {
+		add("%s: writes.max_files must be between 1 and %d", at, MaxWriteFiles)
+	}
+	if w.MaxMegabytes < 0 || w.MaxMegabytes > MaxWriteMegabytes {
+		add("%s: writes.max_megabytes must be between 1 and %d", at, MaxWriteMegabytes)
+	}
+	for name, rules := range map[string][]string{"only": w.Only, "never": w.Never} {
+		validatePathRules(at, name, rules, add)
+	}
+}
+
+// validatePathRules checks one list of path patterns, the one under
+// writes.only or writes.never as name says.
+func validatePathRules(at, name string, rules []string, add func(string, ...any)) {
+	if len(rules) > MaxPathRules {
+		add("%s: writes.%s lists more than %d paths", at, name, MaxPathRules)
+	}
+	for _, rule := range rules {
+		if strings.TrimSpace(rule) == "" || strings.HasPrefix(rule, "!") || strings.HasPrefix(rule, "#") {
+			add("%s: writes.%s: %q is not a path pattern, such as *_test.go or billing/", at, name, rule)
 		}
 	}
-	if s.Shell != nil {
-		if len(s.Shell.Hosts) > MaxShellHosts {
-			add("%s: shell.hosts lists more than %d hosts", at, MaxShellHosts)
-		}
-		for _, h := range s.Shell.Hosts {
-			if !hostPattern.MatchString(h) {
-				add("%s: shell.hosts: %q is not a host name, such as proxy.golang.org or *.githubusercontent.com", at, h)
-			}
+}
+
+// validateShell checks the hosts an ai step's shell may reach.
+func validateShell(s *Step, at string, add func(string, ...any)) {
+	if s.Shell == nil {
+		return
+	}
+	if len(s.Shell.Hosts) > MaxShellHosts {
+		add("%s: shell.hosts lists more than %d hosts", at, MaxShellHosts)
+	}
+	for _, h := range s.Shell.Hosts {
+		if !hostPattern.MatchString(h) {
+			add("%s: shell.hosts: %q is not a host name, such as proxy.golang.org or *.githubusercontent.com", at, h)
 		}
 	}
-	if w := s.Workspace; w != nil {
-		switch {
-		case !handlerPattern.MatchString(w.Handler):
-			add("%s: workspace.handler must name what prepares the directory, such as github.checkout", at)
-		case opts.WorkspaceExists != nil && !opts.WorkspaceExists(w.Handler):
-			add("%s: workspace.handler %q is not registered", at, w.Handler)
-		}
-		if len(s.Files) > 0 {
-			add("%s: a step with a workspace cannot also list files; what it needs must be in the directory it is given", at)
-		}
+}
+
+// validateWorkspace checks how an ai step's working directory is prepared.
+func validateWorkspace(s *Step, at string, opts ValidateOptions, add func(string, ...any)) {
+	w := s.Workspace
+	if w == nil {
+		return
 	}
-	forbid(s, at, add, "ai", fieldsExcept(KindFields[KindAI]...))
+	switch {
+	case !handlerPattern.MatchString(w.Handler):
+		add("%s: workspace.handler must name what prepares the directory, such as github.checkout", at)
+	case opts.WorkspaceExists != nil && !opts.WorkspaceExists(w.Handler):
+		add("%s: workspace.handler %q is not registered", at, w.Handler)
+	}
+	if len(s.Files) > 0 {
+		add("%s: a step with a workspace cannot also list files; what it needs must be in the directory it is given", at)
+	}
 }
 
 func validateDeterministic(s *Step, at string, opts ValidateOptions, add func(string, ...any)) {
@@ -521,21 +602,7 @@ func validateHuman(s *Step, at string, add func(string, ...any)) {
 }
 
 func validateExternal(s *Step, at string, add func(string, ...any)) {
-	// A step that waits for an event need not call anyone first: the event
-	// may be caused by an earlier step, or by a person.
-	calls := s.Resume != ResumeEvent || s.Connection != "" || s.Call != nil
-	if calls {
-		if s.Connection == "" {
-			add("%s: an external step must name a connection", at)
-		}
-		if s.Call == nil || s.Call.Path == "" {
-			add("%s: an external step must declare the call to make", at)
-		} else if err := checkMapping(s.Call.Body); err != nil {
-			add("%s: call.body: %v", at, err)
-		} else if s.Call.Body != nil && s.Input != nil {
-			add("%s: what is sent is said twice, as input and as call.body; keep one", at)
-		}
-	}
+	validateCall(s, at, add)
 	if s.Resume != ResumeEvent && (s.Event != "" || s.When != "") {
 		add("%s: event and when are only allowed with resume: event", at)
 	}
@@ -548,36 +615,67 @@ func validateExternal(s *Step, at string, add func(string, ...any)) {
 			add("%s: a step that waits for a callback must set a timeout", at)
 		}
 	case "poll":
-		if s.Poll == nil || s.Poll.Until == "" {
-			add("%s: resume: poll needs poll.until", at)
-		} else {
-			if err := CheckExpression(s.Poll.Until); err != nil {
-				add("%s: poll.until: %v", at, err)
-			}
-			if s.Poll.Every != "" {
-				if _, err := ParseDuration(s.Poll.Every); err != nil {
-					add("%s: poll.every: %v", at, err)
-				}
-			}
-		}
+		validatePoll(s, at, add)
 	case ResumeEvent:
-		if !eventPattern.MatchString(s.Event) {
-			add("%s: resume: event needs event, the type to wait for: lower-case words joined by dots, such as order.placed", at)
-		}
-		// Without a rule, any event of the type would move every run waiting
-		// for one. A step that really means that says when: "true".
-		if s.When == "" {
-			add("%s: resume: event needs when, which says which event is this run's", at)
-		} else if err := CheckExpression(s.When); err != nil {
-			add("%s: when: %v", at, err)
-		}
-		if s.Timeout == "" {
-			add("%s: a step that waits for an event must set a timeout", at)
-		}
+		validateEventWait(s, at, add)
 	default:
 		add("%s: resume must be callback, poll or event", at)
 	}
 	forbid(s, at, add, "external", fieldsExcept(KindFields[KindExternal]...))
+}
+
+// validateCall checks the request an external step makes, when it must make one.
+func validateCall(s *Step, at string, add func(string, ...any)) {
+	// A step that waits for an event need not call anyone first: the event
+	// may be caused by an earlier step, or by a person.
+	calls := s.Resume != ResumeEvent || s.Connection != "" || s.Call != nil
+	if !calls {
+		return
+	}
+	if s.Connection == "" {
+		add("%s: an external step must name a connection", at)
+	}
+	if s.Call == nil || s.Call.Path == "" {
+		add("%s: an external step must declare the call to make", at)
+	} else if err := checkMapping(s.Call.Body); err != nil {
+		add("%s: call.body: %v", at, err)
+	} else if s.Call.Body != nil && s.Input != nil {
+		add("%s: what is sent is said twice, as input and as call.body; keep one", at)
+	}
+}
+
+// validatePoll checks an external step that repeats its call until a
+// condition holds.
+func validatePoll(s *Step, at string, add func(string, ...any)) {
+	if s.Poll == nil || s.Poll.Until == "" {
+		add("%s: resume: poll needs poll.until", at)
+		return
+	}
+	if err := CheckExpression(s.Poll.Until); err != nil {
+		add("%s: poll.until: %v", at, err)
+	}
+	if s.Poll.Every != "" {
+		if _, err := ParseDuration(s.Poll.Every); err != nil {
+			add("%s: poll.every: %v", at, err)
+		}
+	}
+}
+
+// validateEventWait checks an external step that waits for an event.
+func validateEventWait(s *Step, at string, add func(string, ...any)) {
+	if !eventPattern.MatchString(s.Event) {
+		add("%s: resume: event needs event, the type to wait for: lower-case words joined by dots, such as order.placed", at)
+	}
+	// Without a rule, any event of the type would move every run waiting
+	// for one. A step that really means that says when: "true".
+	if s.When == "" {
+		add("%s: resume: event needs when, which says which event is this run's", at)
+	} else if err := CheckExpression(s.When); err != nil {
+		add("%s: when: %v", at, err)
+	}
+	if s.Timeout == "" {
+		add("%s: a step that waits for an event must set a timeout", at)
+	}
 }
 
 // Hook tells an application about moments in a run. Weir posts to Path on

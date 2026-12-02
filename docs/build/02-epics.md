@@ -125,7 +125,7 @@ A repository that builds, tests and runs with one command.
   - [ ] Stage 4, the over-complex functions, a package at a time. None is over cyclomatic 15 or cognitive 20 once its package is ticked, by golangci-lint and by pulse, and no behaviour changes:
     - [x] `engine`: 17 functions split into named helpers, each taking the caller's transaction; the SQL sent is the same but for indentation (#177)
     - [x] `worker`: 12 functions split; the closures inside the Register functions are now named handlers (#178)
-    - [ ] `spec` (#179)
+    - [x] `spec`: 6 functions split, with a test that pins every problem, its wording and its order (#179)
     - [ ] `api` (#180)
     - [ ] `runner` (#181)
     - [ ] `cmd/weir` (#182)
