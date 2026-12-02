@@ -100,50 +100,17 @@ func (c *Claude) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if req.Workspace != nil && len(req.Files) > 0 {
 		return RunResult{}, errors.New("a step that works in a prepared directory cannot also be given files")
 	}
-	if len(req.Files) > 0 || req.Writes != nil || req.Shell != nil || req.Workspace != nil {
+	if needsDir(req) {
 		// A prepared directory is the agent's to change as a whole, so it has
 		// no separate directory to write to.
 		if dir, err = fileDir(req.Files, req.Writes != nil && req.Workspace == nil); err != nil {
 			return RunResult{}, err
 		}
 		defer os.RemoveAll(dir)
-		if req.Workspace != nil {
-			prepared, err := req.Workspace.Prepare(ctx, dir)
-			if err != nil {
-				return RunResult{}, fmt.Errorf("prepare the working directory: %w", err)
-			}
-			// What is there now is recorded before the agent starts, with
-			// what to leave out, so nothing the agent does can change either.
-			if before, err = snapshot(dir, prepared.Ignore); err != nil {
-				return RunResult{}, fmt.Errorf("read the prepared directory: %w", err)
-			}
+		if before, err = prepare(ctx, req, dir); err != nil {
+			return RunResult{}, err
 		}
-		builtin = "Read"
-		if len(extra) == 0 {
-			extra = append(extra, "--allowedTools")
-		}
-		extra = append(extra, "Read(/"+dir+"/**)")
-		if req.Workspace != nil {
-			builtin = "Read,Write,Edit"
-			extra = append(extra, "Edit(/"+dir+"/**)")
-			system = strings.TrimSpace(system + fmt.Sprintf("\n\nYour working directory (%s) holds the files to work on. Change them in place: every file you add, change or delete there is kept, and nothing outside it can be changed.", dir))
-		} else if req.Writes != nil {
-			builtin = "Read,Write,Edit"
-			out := filepath.Join(dir, outDir)
-			// An Edit rule covers every tool that changes a file; the
-			// command line ignores a rule written for Write.
-			extra = append(extra, "Edit(/"+out+"/**)")
-			system = strings.TrimSpace(system + fmt.Sprintf("\n\nYou can write files. Write every file you produce inside the directory %s (%s). Only files there are kept; you cannot write anywhere else. At most %d files, %d MB in total.",
-				outDir, out, req.Writes.MaxFiles, req.Writes.MaxBytes>>20))
-		}
-		if req.Shell != nil {
-			// The shell runs inside the command line's own sandbox. It can
-			// write only in this directory and reach only the hosts listed.
-			builtin += ",Bash"
-			extra = append(extra, "Bash", "--settings", c.sandbox(req.Shell.Hosts))
-			system = strings.TrimSpace(system + fmt.Sprintf("\n\nYou have a shell. It runs in a sandbox: it can write only inside your working directory (%s), and it can reach only these hosts: %s.",
-				dir, hostList(req.Shell.Hosts)))
-		}
+		builtin, extra, system = c.confine(req, dir, extra, system)
 	}
 	if req.Effort != "" {
 		extra = append(extra, "--effort", req.Effort)
@@ -154,6 +121,64 @@ func (c *Claude) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		return res, err
 	}
 	return finish(req, res, out, dir, before)
+}
+
+// needsDir reports whether a step's agent works in a directory: one that is
+// given files, may write files, has a shell, or works in a prepared directory.
+func needsDir(req RunRequest) bool {
+	return len(req.Files) > 0 || req.Writes != nil || req.Shell != nil || req.Workspace != nil
+}
+
+// prepare fills dir for a step that works in a prepared directory, and
+// returns what is there. For any other step it does nothing and returns nil.
+func prepare(ctx context.Context, req RunRequest, dir string) (*tree, error) {
+	if req.Workspace == nil {
+		return nil, nil
+	}
+	prepared, err := req.Workspace.Prepare(ctx, dir)
+	if err != nil {
+		return nil, fmt.Errorf("prepare the working directory: %w", err)
+	}
+	// What is there now is recorded before the agent starts, with
+	// what to leave out, so nothing the agent does can change either.
+	before, err := snapshot(dir, prepared.Ignore)
+	if err != nil {
+		return nil, fmt.Errorf("read the prepared directory: %w", err)
+	}
+	return before, nil
+}
+
+// confine keeps an agent beside the worker to dir. It returns the built-in
+// tools the agent is given, extra with the rules that hold those tools to
+// dir, and system with what the agent is told about where it may work.
+func (c *Claude) confine(req RunRequest, dir string, extra []string, system string) (string, []string, string) {
+	builtin := "Read"
+	if len(extra) == 0 {
+		extra = append(extra, "--allowedTools")
+	}
+	extra = append(extra, "Read(/"+dir+"/**)")
+	if req.Workspace != nil {
+		builtin = "Read,Write,Edit"
+		extra = append(extra, "Edit(/"+dir+"/**)")
+		system = strings.TrimSpace(system + fmt.Sprintf("\n\nYour working directory (%s) holds the files to work on. Change them in place: every file you add, change or delete there is kept, and nothing outside it can be changed.", dir))
+	} else if req.Writes != nil {
+		builtin = "Read,Write,Edit"
+		out := filepath.Join(dir, outDir)
+		// An Edit rule covers every tool that changes a file; the
+		// command line ignores a rule written for Write.
+		extra = append(extra, "Edit(/"+out+"/**)")
+		system = strings.TrimSpace(system + fmt.Sprintf("\n\nYou can write files. Write every file you produce inside the directory %s (%s). Only files there are kept; you cannot write anywhere else. At most %d files, %d MB in total.",
+			outDir, out, req.Writes.MaxFiles, req.Writes.MaxBytes>>20))
+	}
+	if req.Shell != nil {
+		// The shell runs inside the command line's own sandbox. It can
+		// write only in this directory and reach only the hosts listed.
+		builtin += ",Bash"
+		extra = append(extra, "Bash", "--settings", c.sandbox(req.Shell.Hosts))
+		system = strings.TrimSpace(system + fmt.Sprintf("\n\nYou have a shell. It runs in a sandbox: it can write only inside your working directory (%s), and it can reach only these hosts: %s.",
+			dir, hostList(req.Shell.Hosts)))
+	}
+	return builtin, extra, system
 }
 
 // finish gathers what the agent wrote or changed, and its structured output.

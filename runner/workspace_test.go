@@ -178,3 +178,32 @@ func TestAPassThatKeepsNothingAndItsEffort(t *testing.T) {
 		}
 	}
 }
+
+// The limit on bytes counts what the agent changed. A change that would pass
+// it stops the step, and a step with no limit keeps everything.
+func TestAnAgentThatChangesMoreThanItsBytesAllowIsStopped(t *testing.T) {
+	extra := ""
+	c := &Claude{run: func(_ context.Context, _ string, _, _ []string, _, d string) ([]byte, error) {
+		_ = os.WriteFile(filepath.Join(d, "main.go"), []byte(strings.Repeat("x", 1<<20)), 0o600)
+		if extra != "" {
+			_ = os.WriteFile(filepath.Join(d, "docs", "new.md"), []byte(extra), 0o600)
+		}
+		return []byte(`{"result":"ok","structured_output":{"ok":true},"total_cost_usd":0.01}`), nil
+	}}
+	req := RunRequest{
+		Prompt: "fix it", Schema: json.RawMessage(`{"type":"object"}`),
+		Workspace: &Workspace{Prepare: repo}, Writes: &WriteLimit{MaxFiles: 10, MaxBytes: 1 << 20},
+	}
+	// Exactly the limit is within it.
+	if res, err := c.Run(context.Background(), req); err != nil || len(res.Files) != 1 {
+		t.Errorf("one change of exactly the limit = %d files, %v; want it kept", len(res.Files), err)
+	}
+	extra = "y"
+	if res, err := c.Run(context.Background(), req); err == nil || !strings.Contains(err.Error(), "more than 1 MB of files") || len(res.Files) != 0 {
+		t.Errorf("one byte over the limit = %d files, %v; want it stopped", len(res.Files), err)
+	}
+	req.Writes = nil
+	if res, err := c.Run(context.Background(), req); err != nil || len(res.Files) != 2 {
+		t.Errorf("with no limit = %d files, %v; want both kept", len(res.Files), err)
+	}
+}

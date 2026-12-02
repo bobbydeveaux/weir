@@ -127,7 +127,7 @@ A repository that builds, tests and runs with one command.
     - [x] `worker`: 12 functions split; the closures inside the Register functions are now named handlers (#178)
     - [x] `spec`: 6 functions split, with a test that pins every problem, its wording and its order (#179)
     - [x] `api`: 4 functions split; the closures inside New are named handlers, on the same routes in the same order (#180)
-    - [ ] `runner` (#181)
+    - [x] `runner`: 3 functions split, with a test for the byte limit on what an agent changes (#181)
     - [ ] `cmd/weir` (#182)
     - [ ] `internal` (#183)
   - [ ] Stage 5, the longer queries in `.sql` files (#184)
