@@ -1,0 +1,68 @@
+#!/bin/sh
+# Runs a Go quality tool at the version this repository is checked against,
+# so that nobody needs it installed and everyone, CI included, gets the same
+# answer: ./scripts/go-tool golangci-lint run ./...
+#
+# Each tool is built once into bin/tools/<tool>-<version>/ (bin/ is ignored by
+# git). A module is built only after `go mod download` has returned exactly
+# the h1: hashes pinned here, the ones the checksum database publishes for
+# that version (https://sum.golang.org/lookup/<module>@<version>); its own
+# dependencies are then checked against its go.sum by `go install`. pulse is
+# built from a pinned commit of its repository: `go install
+# github.com/bobbydeveaux/pulse/app/cmd/pulse@<commit>` does not work,
+# because app/go.mod names its module github.com/bobbydeveaux/pulse.
+#
+# To move a tool to a new version, change its version and both hashes
+# together, in a pull request of their own.
+set -eu
+[ $# -ge 1 ] || { echo "usage: $0 golangci-lint|gofumpt|govulncheck|pulse [args...]" >&2; exit 2; }
+tool=$1
+shift
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+
+case "$tool" in
+golangci-lint)
+	mod=github.com/golangci/golangci-lint/v2 pkg=cmd/golangci-lint version=v2.15.0
+	sum="h1:w94zf8HAYI7hm3164kwKsvZRuqXvY+YxeFoTbu1OLg8= h1:/FRI304IxqDVhX2o3ZZ0qp8Vvz8egJdzCY5A4GjvmTU="
+	;;
+gofumpt)
+	# The formatter golangci-lint v2.15.0 uses, on its own for the agent hook.
+	mod=mvdan.cc/gofumpt pkg= version=v0.12.0
+	sum="h1:1Lbudkz2kpM9Cjz2pL4M19u7q+GaEhCTNf7N9mfpcho= h1:SmBHHrljiZu/uoypeKup3rFzP6eoC9UwCp2iH5E3jZA="
+	;;
+govulncheck)
+	mod=golang.org/x/vuln pkg=cmd/govulncheck version=v1.10.0
+	sum="h1:W/Im35AGknunDiqBysVe9VoMfaeTJE7lptrD+1s//aE= h1:kNpckBWtSQiR+USd0ZgdhJCCWf/ZXOl1+n3Wybcj8eE="
+	;;
+pulse)
+	repo=https://github.com/bobbydeveaux/pulse.git version=bc853dba06fb0256b83450759ad5f91d1b725dff
+	;;
+*)
+	echo "go-tool: no tool called $tool" >&2
+	exit 2
+	;;
+esac
+
+dir="$root/bin/tools/$tool-$version"
+bin="$dir/$tool"
+if [ ! -x "$bin" ]; then
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	if [ "$tool" = pulse ]; then
+		git init -q "$tmp/src"
+		git -C "$tmp/src" fetch -q --depth 1 "$repo" "$version"
+		git -C "$tmp/src" checkout -q FETCH_HEAD
+		got=$(git -C "$tmp/src" rev-parse HEAD)
+		[ "$got" = "$version" ] || { echo "go-tool: pulse checkout is $got, pinned $version; not built" >&2; exit 1; }
+		mkdir -p "$dir"
+		(cd "$tmp/src/app" && go build -trimpath -o "$bin" ./cmd/pulse)
+	else
+		got=$(cd "$tmp" && go mod download -json "$mod@$version" | awk -F'"' '$2 == "Sum" || $2 == "GoModSum" { printf "%s%s", sep, $4; sep = " " }')
+		[ "$got" = "$sum" ] || { echo "go-tool: $mod@$version hashes to '$got', pinned '$sum'; not installed" >&2; exit 1; }
+		mkdir -p "$dir"
+		(cd "$tmp" && GOBIN="$dir" go install "$mod${pkg:+/$pkg}@$version")
+	fi
+	rm -rf "$tmp"
+	trap - EXIT
+fi
+exec "$bin" "$@"

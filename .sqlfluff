@@ -1,0 +1,22 @@
+# sqlfluff for Weir's SQL: the migrations, and later the queries in
+# engine/sql/. Postgres, upper-case keywords, and Weir's own layout: columns
+# in a CREATE TABLE line up, so the space before a type or a constraint is
+# not checked.
+[sqlfluff]
+dialect = postgres
+max_line_length = 120
+# RF04: Weir's columns are called name, type, status and key, which are
+# keywords somewhere in SQL and fine in Postgres.
+exclude_rules = RF04
+
+[sqlfluff:indentation]
+tab_space_size = 4
+
+[sqlfluff:layout:type:data_type]
+spacing_before = any
+
+[sqlfluff:layout:type:column_constraint_segment]
+spacing_before = any
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = upper

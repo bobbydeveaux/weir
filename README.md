@@ -75,12 +75,16 @@ Some of what is built has not met the real service it is for. Tested against a s
 make up        # start Postgres on localhost:54329
 make test      # tests that need no database
 make test-db   # every test, against Postgres
-make check     # what CI runs
+make check     # what CI runs: formatting, vet, lint, known vulnerabilities, the SQL of new migrations, and every test
+make lint      # golangci-lint on what your branch changed (make lint-all for everything)
+make vuln      # known vulnerabilities your Go and your modules have that the code can reach
 make spec      # the specs in openspec/: their form, and that each requirement names what proves it
 make hooks     # once: run the spec checks before every commit
 ```
 
 Run `make help` for the full list. Tests for the engine run against a real Postgres, each in its own schema.
+
+The lint tools are built the first time they run, at pinned versions, into `bin/tools/` (about a minute for golangci-lint), and the SQL lint runs in Docker. `make vuln` judges the Go on your `PATH`: an old release fails it with findings in the standard library. Use the newest release of your Go line, or `GOTOOLCHAIN=go1.26.11 make check`. The plan and what is still to come are in [docs/build/05-go-quality-tooling.md](docs/build/05-go-quality-tooling.md).
 
 What Weir does today is written down, requirement by requirement, in [`openspec/specs/`](openspec/specs). Each requirement names the test that proves it, or says that none does. `make spec` checks that on your own machine; it needs Node 22.20 or later.
 

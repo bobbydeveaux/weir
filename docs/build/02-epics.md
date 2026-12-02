@@ -14,7 +14,7 @@ Since then two real applications have run on it. The second is a live applicatio
 
 | Epic | State | What is left |
 | --- | --- | --- |
-| 0 Foundations | Mostly done | Go quality tooling: lint, a vulnerability check, a complexity gate and SQL lint. Planned, not built (#172) |
+| 0 Foundations | Mostly done | Go quality tooling: lint, a vulnerability check, a complexity gate and SQL lint. The tools run on new code; the backlog is not yet paid down (#172) |
 | 1 Contract | Mostly done | A JSON Schema for definitions; type-checking expressions; the event and error catalogues |
 | 2 Storage | Done | |
 | 3 Definitions | Mostly done | Alias history; `weir versions` and `weir alias` |
@@ -117,8 +117,15 @@ A repository that builds, tests and runs with one command.
 - [x] Licence, contributing guide, security policy
 - [x] Branches, commits and pull requests named after the issue they close (`feature/issue-0-…`, `#0: …`, and a closing line in the description), checked by CI on every pull request (#65)
 - [x] The naming examples use issue number 0, so that quoting the rule cannot close a real issue (#67)
-- [x] A plan for Go quality tooling, with the backlog measured on 2 December 2026: [Go quality tooling](05-go-quality-tooling.md). Agents get a `golang-style` skill (the Google Go Style Guide) in `.claude/skills/`. The agent hook that would format and lint each edit is proposed there, not wired in (#171)
-- [ ] Go quality tooling, built in the stages that page gives: golangci-lint, govulncheck, the pulse complexity gate and sqlfluff, each pinned with its checksum, in `make check` and CI. Today CI runs `gofmt`, `go vet` and the tests only, on Go 1.26.0, where govulncheck finds 38 reachable vulnerabilities in the standard library (0 on 1.26.11, which the images use) (#172)
+- [x] A plan for Go quality tooling, with the backlog measured on 2 December 2026: [Go quality tooling](05-go-quality-tooling.md). Agents get a `golang-style` skill (the Google Go Style Guide) in `.claude/skills/`. The agent hook that formats and lints each edit was proposed there and wired in under #174 (#171)
+- [ ] Go quality tooling, built in the stages that page gives, each stage an item below (#172)
+  - [x] Stage 1, the tools on new code only: golangci-lint, govulncheck, sqlfluff and pulse, each pinned with its checksum and run through `scripts/go-tool` or `scripts/sqlfluff`; `make lint`, `lint-all`, `vuln`, `pulse` and `sqllint`, with `lint`, `vuln` and `sqllint` in `make check`; a `lint` job in CI and a weekly run; CI on the newest Go 1.26, where govulncheck finds nothing reachable (38 on 1.26.0); and the agent hook that formats and lints each Go file an agent edits. A pull request can no longer add a lint finding, a reachable vulnerability or a badly laid-out migration. pulse reports and does not fail. Not proven: the weekly workflow has not run on GitHub, and the `lint` job is not yet one of the checks `main` requires (#174)
+  - [ ] Stage 2, the correctness findings: 11 (#175)
+  - [ ] Stage 3, the mechanical fixes, and formatting with gofumpt and gci: 74 findings (#176)
+  - [ ] Stage 4, the over-complex functions, a package at a time: `engine` (#177), `worker` (#178), `spec` (#179), `api` (#180), `runner` (#181), `cmd/weir` (#182), `internal` (#183)
+  - [ ] Stage 5, the longer queries in `.sql` files (#184)
+  - [ ] Stage 6, lint the whole codebase, and the pulse gate in `make check` (#185)
+  - [ ] Stage 7, maintainability and duplication floors (#186)
 
 ### 1. The contract
 

@@ -1,6 +1,6 @@
 # Go quality tooling: lint, vulnerability check, complexity gate and SQL lint
 
-Plan, 2 December 2026. **Not built.** Nothing on this page is in the repository yet except the `golang-style` skill. The plan is #171; building it is #172.
+Plan, 2 December 2026. **Stage 1 is built** (#174): the files under "The files to add" are in the repository as written here, and the agent hook is wired in. The later stages are not. The plan is #171; building it is #172, a stage at a time.
 
 Today CI checks that the Go is `gofmt`-formatted, that `go vet` is happy, and that every test passes against Postgres. Nothing checks naming, doc comments or error handling beyond that, whether a known vulnerability is reachable from the code, how complex a function has grown, or the SQL. Agents write much of Weir, and an agent follows a style guide more reliably when a tool tells it where it has strayed than when a prompt asks it to.
 
@@ -539,7 +539,7 @@ The lint step reports and does not fail until stage 6; the exit status is in the
 
 ### The agent hook
 
-Proposed, not wired in this change. `.claude/hooks/go-style.sh`:
+Wired in by stage 1. `.claude/hooks/go-style.sh`:
 
 ```bash
 #!/usr/bin/env bash
@@ -617,7 +617,7 @@ exit 0
 
 Tried on 2 December 2026 with a scratch file: the hook reformatted it with gofumpt and sent back a godot finding, and an edit to a file that is not Go was left alone.
 
-**Why it is not wired in yet.** Weir has no `.claude/settings.json`, so there is no convention to follow, and a project settings file runs its hooks on the machine of everyone who opens the repository in Claude Code. That deserves its own reviewed change. It also depends on `.golangci.yml` and `scripts/go-tool`, which do not exist yet, so today it would do nothing. It lands in stage 1, with them.
+**What wiring it in means.** `.claude/settings.json` is a project settings file, so the hook runs on the machine of everyone who opens the repository in Claude Code, after each edit an agent makes to a Go file. It formats that file with gofumpt, which before stage 3 can change lines the agent did not touch. It was not part of the plan's own change because it depends on `.golangci.yml` and `scripts/go-tool`, which arrived with it in stage 1.
 
 ## The stages
 
@@ -626,7 +626,7 @@ Each stage is its own pull request, merged in order, closing an issue of its own
 | Stage | What | Backlog measured on 2 December 2026 |
 | --- | --- | --- |
 | 0. Measure | This page | |
-| 1. The tools, new code only | `.golangci.yml` with `new-from-rev: origin/main`, `.pulseignore`, `.sqlfluff`, `.sqlfluffignore`, `scripts/go-tool`, `scripts/sqlfluff`, the `make` targets, the `lint` job and the weekly run, `setup-go` on the newest 1.26, and the agent hook. From here a pull request cannot add a lint finding, a reachable vulnerability or a badly laid-out migration. pulse reports only | govulncheck: 0 on 1.26.11; sqlfluff: 0 on new migrations |
+| 1. The tools, new code only (**built**, #174) | `.golangci.yml` with `new-from-rev: origin/main`, `.pulseignore`, `.sqlfluff`, `.sqlfluffignore`, `scripts/go-tool`, `scripts/sqlfluff`, the `make` targets, the `lint` job and the weekly run, `setup-go` on the newest 1.26, and the agent hook. From here a pull request cannot add a lint finding, a reachable vulnerability or a badly laid-out migration. pulse reports only | govulncheck: 0 on 1.26.11; sqlfluff: 0 on new migrations |
 | 2. Correctness | Real fixes, each read and understood, no blanket `//nolint`: errcheck, errorlint, errname, staticcheck, unused, revive. A `//nolint` names its linter and says why, or it fails nolintlint | 11 findings: errcheck 4, errorlint 2, staticcheck 2, errname 1, revive 1, unused 1 |
 | 3. Mechanical | `golangci-lint fmt` and `run --fix`: formatting and full stops only, in one change with nothing else in it, so it is quick to review. `make fmt` and the formatting check switch to gofumpt and gci | 74 findings: gofumpt 49, godot 23, gci 2 |
 | 4. Complexity | Split the functions over cyclomatic 15 or cognitive 20, one package to a pull request, largest first: `engine`, `worker`, `spec`, then `api`, `runner`, `cmd/weir`, `internal`. Behaviour stays the same and the existing tests prove it; where a function has no test, write one first | 46 functions by golangci-lint (76 findings), 41 by pulse |

@@ -1,0 +1,131 @@
+# golangci-lint v2 configuration for Weir (#172).
+#
+# Enforces the golang-style skill (.claude/skills/golang-style) with tools,
+# not by prompt and review alone. Run it as `make lint`: scripts/go-tool
+# builds golangci-lint v2.15.0, checked against its pinned checksum, so a
+# laptop and CI run the same version.
+#
+# issues.new-from-rev: origin/main reports only findings on lines a branch
+# changes, so a pull request cannot add any while the existing backlog is
+# paid down. It is removed once the backlog is gone, as
+# docs/build/05-go-quality-tooling.md says. `make lint-all` shows everything.
+version: "2"
+
+run:
+  # Paths are relative to the repository, wherever the config is read from
+  # (make lint-all reads a copy in bin/).
+  relative-path-mode: gitroot
+
+linters:
+  # standard: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - revive
+    - errorlint
+    - errname
+    - gocyclo
+    - gocognit
+    - dupl
+    - godot
+    - misspell
+    - nolintlint
+
+  settings:
+    revive:
+      # Only the rules listed run. The style guide's no-Get rule has no revive
+      # equivalent (get-return only checks that a Get function returns
+      # something), so a Get prefix is still left to review.
+      rules:
+        - name: var-naming # MixedCaps, initialisms (ID, URL, HTTP)
+        - name: receiver-naming # short, consistent, never self or this
+        - name: exported # a doc comment on every exported name, starting with it
+        - name: error-strings # lower case, no trailing punctuation
+        - name: error-naming # ErrFoo for sentinels, FooError for types
+        - name: error-return # error is the last result
+        - name: context-as-argument # ctx context.Context first
+        - name: indent-error-flow # early return, no else after return
+        - name: unexported-return # exported functions do not return unexported types
+        - name: get-return # the nearest revive has to no-Get; see above
+        - name: blank-imports # side-effect imports only in main and tests
+        - name: dot-imports
+        - name: use-any # any over interface{}
+
+    staticcheck:
+      # all includes the stylecheck checks ST1000 to ST1023 (package comments,
+      # receiver names, initialisms, error strings, doc comment form), several
+      # of which golangci-lint leaves off by default.
+      checks:
+        - all
+
+    gocyclo:
+      min-complexity: 15 # the same limit as the pulse gate's --max-ccn
+
+    gocognit:
+      min-complexity: 20 # the same limit as the pulse gate's --max-cognitive
+
+    dupl:
+      threshold: 150 # tokens; golangci-lint's default
+
+    godot:
+      scope: declarations
+      capital: true
+
+    misspell:
+      locale: UK
+      # US spellings that are other people's names, not Weir's prose: the MCP
+      # methods "initialize" and "notifications/initialized", Google's
+      # Metadata-Flavor header, and HTTP's 401 Unauthorized.
+      ignore-rules:
+        - initialize
+        - initialized
+        - flavor
+        - unauthorized
+
+    nolintlint:
+      require-explanation: true # //nolint:foo // why
+      require-specific: true # names the linter, never a bare //nolint
+      allow-unused: false
+
+  exclusions:
+    generated: lax
+    presets:
+      - common-false-positives
+      - std-error-handling
+    rules:
+      # Complexity and duplication are measured on production code, as the
+      # pulse gate is (.pulseignore); table tests are long by design, and
+      # blob/blobtest is the shared test suite every file store runs.
+      - path: (_test\.go$|blob/blobtest/)
+        linters:
+          - gocyclo
+          - gocognit
+          - dupl
+      # An error that starts with a proper noun keeps its capital: "Weir could
+      # not be reached", "Cloud Run said 403". ST1005 cannot tell a name from
+      # a capitalised word.
+      - linters:
+          - staticcheck
+        text: "ST1005:"
+        source: '(errors\.New|fmt\.Errorf)\("(Weir|Cloud Run) '
+
+formatters:
+  enable:
+    - gofumpt
+    - gci
+  settings:
+    gofumpt:
+      module-path: github.com/bobbydeveaux/weir
+    gci:
+      # The standard library, then third parties, then Weir itself.
+      sections:
+        - standard
+        - default
+        - prefix(github.com/bobbydeveaux/weir)
+
+issues:
+  new-from-rev: origin/main
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # A function over both complexity limits is reported by both linters, not
+  # one, so the counts are honest.
+  uniq-by-line: false
