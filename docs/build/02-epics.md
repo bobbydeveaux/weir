@@ -126,7 +126,7 @@ A repository that builds, tests and runs with one command.
     - [x] `engine`: 17 functions split into named helpers, each taking the caller's transaction; the SQL sent is the same but for indentation (#177)
     - [x] `worker`: 12 functions split; the closures inside the Register functions are now named handlers (#178)
     - [x] `spec`: 6 functions split, with a test that pins every problem, its wording and its order (#179)
-    - [ ] `api` (#180)
+    - [x] `api`: 4 functions split; the closures inside New are named handlers, on the same routes in the same order (#180)
     - [ ] `runner` (#181)
     - [ ] `cmd/weir` (#182)
     - [ ] `internal` (#183)
