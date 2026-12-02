@@ -32,11 +32,11 @@ import (
 //     is a branch and a pull request, which a person or a check can refuse.
 
 const (
-	// maxGitHubFile is the largest file an agent is given.
+	// MaxGitHubFile is the largest file an agent is given.
 	maxGitHubFile = 200 << 10
-	// maxGitHubPatch is how much of one file's changes is given.
+	// MaxGitHubPatch is how much of one file's changes is given.
 	maxGitHubPatch = 20 << 10
-	// maxGitHubFiles is how many changed files of a pull request are listed.
+	// MaxGitHubFiles is how many changed files of a pull request are listed.
 	maxGitHubFiles = 100
 )
 
@@ -100,7 +100,7 @@ func githubNeeds(method, path string) map[string]string {
 	return GitHubWrite
 }
 
-// do calls the API. out, when not nil, receives the decoded reply. It returns
+// do calls the API. Out, when not nil, receives the decoded reply. It returns
 // the status code, and an error for anything that is not a success.
 func (g *github) do(ctx context.Context, method, path string, body, out any) (int, error) {
 	var payload io.Reader
@@ -247,7 +247,8 @@ func RegisterGitHubTools(reg *Registry, eng *engine.Engine, client *http.Client)
 		Repo       string `json:"repo"`
 	}
 	tool := func(name, class, desc string, input map[string]any, run func(ctx context.Context, g *github, raw json.RawMessage) (any, error)) {
-		reg.RegisterTool(name, Tool{Class: class, Description: desc, InputSchema: input,
+		reg.RegisterTool(name, Tool{
+			Class: class, Description: desc, InputSchema: input,
 			Handler: func(ctx context.Context, c Call) (json.RawMessage, error) {
 				var b base
 				if err := json.Unmarshal(c.Input, &b); err != nil {
@@ -262,7 +263,8 @@ func RegisterGitHubTools(reg *Registry, eng *engine.Engine, client *http.Client)
 					return nil, err
 				}
 				return json.Marshal(out)
-			}})
+			},
+		})
 	}
 
 	tool("github.get_file", engine.ToolRead, "Read one file from a repository. Returns its text.",
@@ -357,8 +359,10 @@ func RegisterGitHubTools(reg *Registry, eng *engine.Engine, client *http.Client)
 					files[i].Patch = files[i].Patch[:maxGitHubPatch] + "\n… cut short"
 				}
 			}
-			return map[string]any{"number": pr.Number, "title": pr.Title, "description": pr.Body, "state": pr.State, "draft": pr.Draft,
-				"author": pr.User.Login, "head": pr.Head.Ref, "head_sha": pr.Head.SHA, "base": pr.Base.Ref, "files": files}, nil
+			return map[string]any{
+				"number": pr.Number, "title": pr.Title, "description": pr.Body, "state": pr.State, "draft": pr.Draft,
+				"author": pr.User.Login, "head": pr.Head.Ref, "head_sha": pr.Head.SHA, "base": pr.Base.Ref, "files": files,
+			}, nil
 		})
 
 	tool("github.create_branch", engine.ToolWrite, "Create a branch. If it already exists, that is not an error.",

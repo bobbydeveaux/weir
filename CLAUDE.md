@@ -69,7 +69,7 @@ These are the reasons Weir exists. A change that relaxes one needs a maintainer'
 
 ## How to write here
 
-- **Code:** standard Go, `gofmt`. Comments say why, not what. Errors are sentences a person can act on.
+- **Code:** standard Go, formatted with `make fmt` (gofumpt and gci). Comments say why, not what. Errors are sentences a person can act on.
 - **Docs and user-facing text:** plain British English, short sentences, active voice. Say what is built and what is not, without softening.
   Never describe something that is designed as if it were built.
 - **Dependencies:** none without a reason given in the change.

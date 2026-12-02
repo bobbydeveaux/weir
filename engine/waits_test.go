@@ -195,8 +195,10 @@ func TestAnEventInAnotherWorkspaceMovesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := rival.Emit(h.ctx, engine.Event{Type: "github.pull_request", ID: "d-1",
-		Data: json.RawMessage(pullRequest("closed", 1, true))}, "webhook:github")
+	out, err := rival.Emit(h.ctx, engine.Event{
+		Type: "github.pull_request", ID: "d-1",
+		Data: json.RawMessage(pullRequest("closed", 1, true)),
+	}, "webhook:github")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,8 +324,10 @@ func TestEventsAndWaitsThatRaceLoseNothing(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		for i := range ids {
-			_, err := h.eng.Emit(h.ctx, engine.Event{Type: "github.pull_request", ID: fmt.Sprintf("race-%d", i+1),
-				Data: json.RawMessage(pullRequest("closed", i+1, true))}, "webhook:github")
+			_, err := h.eng.Emit(h.ctx, engine.Event{
+				Type: "github.pull_request", ID: fmt.Sprintf("race-%d", i+1),
+				Data: json.RawMessage(pullRequest("closed", i+1, true)),
+			}, "webhook:github")
 			if err != nil {
 				done <- err
 				return
@@ -354,8 +358,10 @@ func TestTheWaitForMergeExampleRuns(t *testing.T) {
 	const url = "https://github.com/acme/shop/pull/42"
 	start := func() string {
 		t.Helper()
-		id, _, err := h.eng.StartRun(h.ctx, engine.StartRequest{Namespace: "examples", Name: "wait-for-merge",
-			Requester: "alice", Input: json.RawMessage(`{"pull_request": "` + url + `"}`)})
+		id, _, err := h.eng.StartRun(h.ctx, engine.StartRequest{
+			Namespace: "examples", Name: "wait-for-merge",
+			Requester: "alice", Input: json.RawMessage(`{"pull_request": "` + url + `"}`),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

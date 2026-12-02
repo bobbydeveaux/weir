@@ -321,7 +321,7 @@ func (c *Claude) model(tier, fallback string) string {
 
 // claudeArgs builds the command line for one call. The prompt goes in on
 // standard input, so it never appears in a process listing.
-// builtin names the built-in tools to allow; empty means none.
+// Builtin names the built-in tools to allow; empty means none.
 func claudeArgs(system, model string, schema []byte, budgetUSD float64, builtin string) []string {
 	args := []string{
 		"--print",

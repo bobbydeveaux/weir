@@ -148,8 +148,10 @@ func TestGitHubCheckoutLive(t *testing.T) {
 	}
 	reg := NewRegistry()
 	reg.Secrets = &secrets.Resolver{Getenv: func(string) string { return string(raw) }}
-	to := engine.Endpoint{Connection: "github", URL: "https://api.github.com", Workspace: "test",
-		Auth: engine.Auth{Kind: secrets.GitHubApp, App: app, Secret: "env:GITHUB_APP_KEY"}}
+	to := engine.Endpoint{
+		Connection: "github", URL: "https://api.github.com", Workspace: "test",
+		Auth: engine.Auth{Kind: secrets.GitHubApp, App: app, Secret: "env:GITHUB_APP_KEY"},
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	token, err := reg.gitToken(ctx, (*http.Client)(nil), to, repo, GitHubRead)

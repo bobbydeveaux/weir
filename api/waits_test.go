@@ -91,7 +91,8 @@ steps:
 	send := func(ws, delivery, body string) map[string]any {
 		t.Helper()
 		code, out := deliver(t, srv.URL+"/v1/webhooks/"+ws+"/github", body, map[string]string{
-			"X-Hub-Signature-256": "sha256=" + sign(secret, body), "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": delivery})
+			"X-Hub-Signature-256": "sha256=" + sign(secret, body), "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": delivery,
+		})
 		if code != http.StatusAccepted {
 			t.Fatalf("webhook %s = %d %v", delivery, code, out)
 		}

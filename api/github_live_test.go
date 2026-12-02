@@ -112,10 +112,12 @@ func TestAnAgentOpensARealPullRequestLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &worker.Worker{Engine: eng, Handlers: reg, Runner: failing{},
+	w := &worker.Worker{
+		Engine: eng, Handlers: reg, Runner: failing{},
 		AgentURL: strings.Replace(srv.URL, "127.0.0.1", "host.docker.internal", 1),
 		Launcher: &worker.Docker{Image: image, Env: []string{"CLAUDE_CODE_OAUTH_TOKEN"}},
-		Model:    func(string, string) string { return "haiku" }}
+		Model:    func(string, string) string { return "haiku" },
+	}
 	for {
 		found, err := w.RunOnce(ctx)
 		if err != nil {

@@ -333,8 +333,10 @@ func (e *Engine) Claim(ctx context.Context, kinds []string, workerID string, lea
 		if err != nil {
 			return e.failRun(ctx, tx, run, failure("definition_invalid", err.Error()))
 		}
-		w := &Work{RunID: run.id, StepID: step.id, Attempt: step.attemptsMade + 1, Step: *st,
-			Input: json.RawMessage(step.input), Requester: run.requester, IdempotencyKey: step.id, StepSpentUSD: step.spent}
+		w := &Work{
+			RunID: run.id, StepID: step.id, Attempt: step.attemptsMade + 1, Step: *st,
+			Input: json.RawMessage(step.input), Requester: run.requester, IdempotencyKey: step.id, StepSpentUSD: step.spent,
+		}
 		if run.budget != nil {
 			left := *run.budget - run.spent
 			w.RunLeftUSD = &left
@@ -611,7 +613,8 @@ func (e *Engine) Fail(ctx context.Context, token string, f Failure, calls ...AIC
 // failTx closes an attempt as unsuccessful, then either retries the step or
 // fails it for good.
 func (e *Engine) failTx(ctx context.Context, tx pgx.Tx, att *attemptRow, run *runRow, step *stepRow, st *spec.Step,
-	f Failure, attemptStatus string, calls []AICall) error {
+	f Failure, attemptStatus string, calls []AICall,
+) error {
 	if f.Actor == "" {
 		f.Actor = "worker"
 	}
@@ -1131,7 +1134,7 @@ func (e *Engine) escalate(ctx context.Context, tx pgx.Tx, att *attemptRow, data 
 // --- resuming --------------------------------------------------------------------------------
 
 // Resume restarts a blocked run from where it stopped, keeping the results of
-// every step that finished. budgetUSD, when above zero, replaces the run's budget.
+// every step that finished. BudgetUSD, when above zero, replaces the run's budget.
 func (e *Engine) Resume(ctx context.Context, runID, actor string, budgetUSD float64) error {
 	return e.inTx(ctx, func(tx pgx.Tx) error {
 		run, err := e.loadRun(ctx, tx, runID)

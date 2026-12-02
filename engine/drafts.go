@@ -81,7 +81,7 @@ type Checked struct {
 }
 
 // Check applies every rule of publishing to source and stores nothing.
-// prompts are the prompts a draft would add; a step may name one at the
+// Prompts are the prompts a draft would add; a step may name one at the
 // version it will get. It returns ErrNotYAML for something that is not YAML,
 // and reports everything else as a problem.
 func (e *Engine) Check(ctx context.Context, source []byte, prompts []DraftPrompt) (*Checked, error) {
@@ -90,7 +90,7 @@ func (e *Engine) Check(ctx context.Context, source []byte, prompts []DraftPrompt
 }
 
 // check does the work of Check, and also returns the parsed definition and
-// the draft's prompts with their versions filled in. def is nil when the
+// the draft's prompts with their versions filled in. Def is nil when the
 // YAML could not be read as a definition.
 func (e *Engine) check(ctx context.Context, q querier, source []byte, prompts []DraftPrompt) (*spec.Definition, []DraftPrompt, *Checked, error) {
 	out := &Checked{Problems: []string{}, Warnings: []string{}, Unsupported: []string{}}
@@ -303,7 +303,7 @@ func (e *Engine) SaveDraft(ctx context.Context, in DraftInput, by string) (*Save
 }
 
 // PublishDraft publishes an open draft: its prompts and then its workflow, in
-// one transaction, so that either all of it is published or none. via says
+// one transaction, so that either all of it is published or none. Via says
 // how it was asked for. It refuses a draft that is no longer open, and one
 // whose workflow or prompts have been published by someone else since it was
 // saved, because the YAML a person reviewed would no longer mean what it said.
@@ -423,7 +423,7 @@ func (e *Engine) DiscardDraft(ctx context.Context, id, by string, own bool) erro
 	})
 }
 
-// Drafts lists the workspace's drafts, newest first. state narrows the list
+// Drafts lists the workspace's drafts, newest first. State narrows the list
 // to one state; empty means all.
 func (e *Engine) Drafts(ctx context.Context, state string) (json.RawMessage, error) {
 	if state != "" && !slices.Contains(DraftStates, state) {

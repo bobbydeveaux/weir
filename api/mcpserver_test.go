@@ -58,8 +58,10 @@ func toolNames(t *testing.T, result map[string]any) []string {
 func TestWeirAnswersTheModelContextProtocol(t *testing.T) {
 	b := newDraftBed(t)
 
-	code, result, _ := b.rpc(t, b.reader, "initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "a-test", "version": "1"}})
+	code, result, _ := b.rpc(t, b.reader, "initialize", map[string]any{
+		"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
+		"clientInfo": map[string]any{"name": "a-test", "version": "1"},
+	})
 	info, _ := result["serverInfo"].(map[string]any)
 	if code != http.StatusOK || result["protocolVersion"] != "2025-06-18" || info["name"] != "weir" || result["instructions"] == "" {
 		t.Fatalf("initialize = %d %v", code, result)
@@ -183,8 +185,10 @@ func TestPublishingFromChatPublishesASavedDraftByItsID(t *testing.T) {
 		}
 	}
 
-	_, saved, _ := b.tool(t, b.writer, "weir_save_draft", map[string]any{"definition": fmt.Sprintf(answering, "reply@1"), "description": "answer each message",
-		"prompts": []map[string]any{{"key": "reply", "user": "Answer {{input.message}}"}}})
+	_, saved, _ := b.tool(t, b.writer, "weir_save_draft", map[string]any{
+		"definition": fmt.Sprintf(answering, "reply@1"), "description": "answer each message",
+		"prompts": []map[string]any{{"key": "reply", "user": "Answer {{input.message}}"}},
+	})
 	if saved["may_publish"] != true {
 		t.Fatalf("a writer saving a draft was told %v", saved)
 	}
@@ -223,7 +227,8 @@ func TestTheContractAndTheCatalogue(t *testing.T) {
 	// and its handlers registered.
 	b.known["core.echo"], b.known["core.noop"] = true, true
 	_, checked, _ := b.tool(t, b.reader, "weir_check_draft", map[string]any{"definition": spec.Example(), "prompts": []map[string]any{
-		{"key": "inbox-classify", "user": "Label {{input.message}}"}, {"key": "inbox-reply", "user": "Answer {{input.message}}"}}})
+		{"key": "inbox-classify", "user": "Label {{input.message}}"}, {"key": "inbox-reply", "user": "Answer {{input.message}}"},
+	}})
 	if checked["ok"] != true {
 		t.Errorf("the contract's example has problems: %v", checked["problems"])
 	}

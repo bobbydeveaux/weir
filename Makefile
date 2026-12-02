@@ -28,8 +28,8 @@ test: ## Run the tests that need no database
 test-db: up ## Run every test, including those that need Postgres
 	WEIR_TEST_DATABASE_URL="$(DATABASE_URL)" go test -count=1 ./...
 
-fmt: ## Format the code
-	gofmt -w .
+fmt: ## Format the code (gofumpt and gci, as .golangci.yml sets them)
+	./scripts/go-tool golangci-lint fmt ./...
 
 vet: ## Run go vet
 	go vet ./...
@@ -53,7 +53,7 @@ sqllint: ## Lint the SQL of new migrations (sqlfluff, in Docker)
 	./scripts/sqlfluff lint engine/store/migrations
 
 check: ## What CI runs: formatting, vet, lint, vulnerabilities, the SQL and every test
-	@test -z "$$(gofmt -l .)" || { echo "gofmt needed on:"; gofmt -l .; exit 1; }
+	@./scripts/go-tool golangci-lint fmt --diff ./... || { echo "Formatting needed: run make fmt"; exit 1; }
 	go vet ./...
 	$(MAKE) lint vuln sqllint
 	$(MAKE) test-db

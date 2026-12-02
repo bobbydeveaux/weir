@@ -143,8 +143,10 @@ func Run(ctx context.Context, c *Client, r runner.Runner) error {
 		return fmt.Errorf("the job could not be read: %w", err)
 	}
 
-	req := runner.RunRequest{Step: job.Step, System: job.System, Prompt: job.Prompt, Schema: job.Schema, Model: job.Model, Effort: job.Effort,
-		BudgetUSD: job.BudgetUSD, Tools: job.Tools, Writes: job.Writes}
+	req := runner.RunRequest{
+		Step: job.Step, System: job.System, Prompt: job.Prompt, Schema: job.Schema, Model: job.Model, Effort: job.Effort,
+		BudgetUSD: job.BudgetUSD, Tools: job.Tools, Writes: job.Writes,
+	}
 	if len(job.Tools) > 0 {
 		req.ToolURL, req.ToolToken = strings.TrimRight(c.BaseURL, "/"), c.Token
 	}

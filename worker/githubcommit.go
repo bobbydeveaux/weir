@@ -154,7 +154,7 @@ func RegisterGitHubCommit(reg *Registry, eng *engine.Engine, client *http.Client
 }
 
 // commit clones remote at from into a new directory, applies files, commits
-// them on branch and pushes it. from is the base for a new branch, or the
+// them on branch and pushes it. From is the base for a new branch, or the
 // branch itself when it is being added to. It returns the commit, or changed
 // false when the files made no difference.
 //

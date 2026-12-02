@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/bobbydeveaux/weir/blob"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/bobbydeveaux/weir/blob"
 )
 
 // An agent that runs in a container of its own talks to Weir with the token
@@ -130,7 +131,7 @@ func (e *Engine) PutAgentResult(ctx context.Context, token string, result io.Rea
 }
 
 // TakeAgentResult returns the result the agent behind token sent, and
-// removes the job and everything kept for it. found is false when the agent
+// removes the job and everything kept for it. Found is false when the agent
 // sent nothing.
 func (e *Engine) TakeAgentResult(ctx context.Context, token string) (result []byte, found bool, err error) {
 	attempt, workspace, _, has, finished, err := e.agentJob(ctx, token)

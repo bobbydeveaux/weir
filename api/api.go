@@ -26,7 +26,7 @@ import (
 // maxBody is the largest request body the API reads.
 const maxBody = 1 << 20
 
-// New returns the API's handler. reg holds the tools agents may call through
+// New returns the API's handler. Reg holds the tools agents may call through
 // the tool endpoints; it may be nil, in which case no tools are offered.
 func New(eng *engine.Engine, reg *worker.Registry, opts ...Option) http.Handler {
 	if reg == nil {
@@ -65,8 +65,10 @@ func New(eng *engine.Engine, reg *worker.Registry, opts ...Option) http.Handler 
 	mux.HandleFunc("GET /v1/runs", s.raw(func(r *http.Request) (json.RawMessage, error) {
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		return s.in(r).Runs(r.Context(), engine.RunFilter{Namespace: q.Get("namespace"), Name: q.Get("name"),
-			Status: q.Get("status"), Requester: q.Get("requester"), Limit: limit})
+		return s.in(r).Runs(r.Context(), engine.RunFilter{
+			Namespace: q.Get("namespace"), Name: q.Get("name"),
+			Status: q.Get("status"), Requester: q.Get("requester"), Limit: limit,
+		})
 	}))
 	mux.HandleFunc("GET /v1/runs/{id}/record", s.raw(func(r *http.Request) (json.RawMessage, error) {
 		return s.in(r).RunRecord(r.Context(), r.PathValue("id"))
@@ -395,8 +397,10 @@ func (s *server) publish(w http.ResponseWriter, r *http.Request) {
 
 // published is the reply to a publish, of a definition or of a draft.
 func published(out *engine.Published) map[string]any {
-	body := map[string]any{"namespace": out.Namespace, "name": out.Name, "version": out.Version,
-		"not_yet_enforced": out.Unsupported}
+	body := map[string]any{
+		"namespace": out.Namespace, "name": out.Name, "version": out.Version,
+		"not_yet_enforced": out.Unsupported,
+	}
 	if len(out.Warnings) > 0 {
 		body["warnings"] = out.Warnings
 	}
@@ -520,8 +524,10 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	id, created, err := s.in(r).StartRun(r.Context(), engine.StartRequest{Namespace: in.Namespace, Name: in.Name, Alias: in.Alias,
-		Input: in.Input, Requester: who, IdempotencyKey: in.IdempotencyKey})
+	id, created, err := s.in(r).StartRun(r.Context(), engine.StartRequest{
+		Namespace: in.Namespace, Name: in.Name, Alias: in.Alias,
+		Input: in.Input, Requester: who, IdempotencyKey: in.IdempotencyKey,
+	})
 	if err != nil {
 		fail(w, err)
 		return

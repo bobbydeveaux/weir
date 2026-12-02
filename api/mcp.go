@@ -64,25 +64,34 @@ func object(required []string, properties map[string]any) map[string]any {
 
 var (
 	text         = map[string]any{"type": "string"}
-	promptsParam = map[string]any{"type": "array", "description": "Prompts the workflow needs that are not published yet. Name each in the YAML as key@N, where N is one more than the key's newest version in the catalogue, or 1 for a new key.",
-		"items": object([]string{"key", "user"}, map[string]any{"key": text, "user": text, "system": text, "model": text,
-			"effort": map[string]any{"type": "string", "enum": engine.Efforts}})}
+	promptsParam = map[string]any{
+		"type": "array", "description": "Prompts the workflow needs that are not published yet. Name each in the YAML as key@N, where N is one more than the key's newest version in the catalogue, or 1 for a new key.",
+		"items": object([]string{"key", "user"}, map[string]any{
+			"key": text, "user": text, "system": text, "model": text,
+			"effort": map[string]any{"type": "string", "enum": engine.Efforts},
+		}),
+	}
 	definitionParam = map[string]any{"type": "string", "description": "The workflow, as YAML."}
 )
 
 // mcpTools are the tools, in the order they are listed.
 var mcpTools = []mcpTool{
-	{name: "weir_contract", needs: engine.RoleReader, reads: true,
+	{
+		name: "weir_contract", needs: engine.RoleReader, reads: true,
 		description: "How a Weir workflow is written: the kinds of step, the fields of each, expressions, and an example. Read this before writing one.",
 		schema:      object(nil, map[string]any{}),
 		run: func(*server, *http.Request, json.RawMessage) (any, error) {
 			return spec.Contract(), nil
-		}},
-	{name: "weir_catalogue", needs: engine.RoleReader, reads: true,
+		},
+	},
+	{
+		name: "weir_catalogue", needs: engine.RoleReader, reads: true,
 		description: "What this workspace has to build a workflow with: handlers, tools, decide providers, connections, published prompts and existing workflows.",
 		schema:      object(nil, map[string]any{}),
-		run:         (*server).mcpCatalogue},
-	{name: "weir_get_workflow", needs: engine.RoleReader, reads: true,
+		run:         (*server).mcpCatalogue,
+	},
+	{
+		name: "weir_get_workflow", needs: engine.RoleReader, reads: true,
 		description: "The YAML of a published workflow: its live version, or the version asked for.",
 		schema:      object([]string{"namespace", "name"}, map[string]any{"namespace": text, "name": text, "version": map[string]any{"type": "integer", "minimum": 1}}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
@@ -101,10 +110,14 @@ var mcpTools = []mcpTool{
 			if err := json.Unmarshal(raw, &def); err != nil {
 				return nil, err
 			}
-			return map[string]any{"namespace": def["namespace"], "name": def["name"], "version": def["version"], "definition": def["source"],
-				"published_by": def["published_by"], "published_at": def["published_at"]}, nil
-		}},
-	{name: "weir_get_template", needs: engine.RoleReader, reads: true,
+			return map[string]any{
+				"namespace": def["namespace"], "name": def["name"], "version": def["version"], "definition": def["source"],
+				"published_by": def["published_by"], "published_at": def["published_at"],
+			}, nil
+		},
+	},
+	{
+		name: "weir_get_template", needs: engine.RoleReader, reads: true,
 		description: "Every version of one published prompt, newest first.",
 		schema:      object([]string{"key"}, map[string]any{"key": text}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
@@ -113,8 +126,10 @@ var mcpTools = []mcpTool{
 				return nil, errUnreadable
 			}
 			return s.in(r).TemplateVersions(r.Context(), in.Key)
-		}},
-	{name: "weir_check_draft", needs: engine.RoleReader, reads: true,
+		},
+	},
+	{
+		name: "weir_check_draft", needs: engine.RoleReader, reads: true,
 		description: "Check a workflow as publishing would, and store nothing. Returns every problem, each naming the step and the field.",
 		schema:      object([]string{"definition"}, map[string]any{"definition": definitionParam, "prompts": promptsParam}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
@@ -123,14 +138,20 @@ var mcpTools = []mcpTool{
 				return nil, errUnreadable
 			}
 			return s.in(r).Check(r.Context(), []byte(in.Definition), in.Prompts)
-		}},
-	{name: "weir_save_draft", needs: engine.RoleProposer,
+		},
+	},
+	{
+		name: "weir_save_draft", needs: engine.RoleProposer,
 		description: "Save a workflow as a draft for a person to review. It changes nothing that runs. A draft with a problem is not saved.",
-		schema: object([]string{"definition", "description"}, map[string]any{"definition": definitionParam, "prompts": promptsParam,
+		schema: object([]string{"definition", "description"}, map[string]any{
+			"definition": definitionParam, "prompts": promptsParam,
 			"description": map[string]any{"type": "string", "description": "What the person asked for, in their words. The reviewer reads this first."},
-			"replaces":    map[string]any{"type": "string", "description": "The id of an open draft of the same workflow that this one takes the place of."}}),
-		run: (*server).mcpSaveDraft},
-	{name: "weir_list_drafts", needs: engine.RoleReader, reads: true,
+			"replaces":    map[string]any{"type": "string", "description": "The id of an open draft of the same workflow that this one takes the place of."},
+		}),
+		run: (*server).mcpSaveDraft,
+	},
+	{
+		name: "weir_list_drafts", needs: engine.RoleReader, reads: true,
 		description: "The workspace's drafts, newest first.",
 		schema:      object(nil, map[string]any{"state": map[string]any{"type": "string", "enum": []string{engine.DraftOpen, engine.DraftPublished, engine.DraftDiscarded, engine.DraftSuperseded}}}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
@@ -139,8 +160,10 @@ var mcpTools = []mcpTool{
 				return nil, errUnreadable
 			}
 			return s.in(r).Drafts(r.Context(), in.State)
-		}},
-	{name: "weir_get_draft", needs: engine.RoleReader, reads: true,
+		},
+	},
+	{
+		name: "weir_get_draft", needs: engine.RoleReader, reads: true,
 		description: "One draft: its YAML, its prompts, what was asked for, who saved it and its state.",
 		schema:      object([]string{"id"}, map[string]any{"id": text}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
@@ -149,8 +172,10 @@ var mcpTools = []mcpTool{
 				return nil, errUnreadable
 			}
 			return s.in(r).Draft(r.Context(), in.ID)
-		}},
-	{name: "weir_publish_draft", needs: engine.RoleWriter,
+		},
+	},
+	{
+		name: "weir_publish_draft", needs: engine.RoleWriter,
 		description: "Publish a saved draft, by its id: its prompts and its workflow go live together. Only when the person has seen this draft and asked for it to go live.",
 		schema:      object([]string{"id"}, map[string]any{"id": text}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
@@ -163,8 +188,10 @@ var mcpTools = []mcpTool{
 				return nil, err
 			}
 			return published(out), nil
-		}},
-	{name: "weir_discard_draft", needs: engine.RoleProposer,
+		},
+	},
+	{
+		name: "weir_discard_draft", needs: engine.RoleProposer,
 		description: "Close an open draft without publishing it.",
 		schema:      object([]string{"id"}, map[string]any{"id": text}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
@@ -176,7 +203,8 @@ var mcpTools = []mcpTool{
 				return nil, err
 			}
 			return map[string]string{"id": in.ID, "state": engine.DraftDiscarded}, nil
-		}},
+		},
+	},
 }
 
 // errUnreadable answers arguments that are not what the tool's schema asks for.
@@ -250,8 +278,10 @@ func (s *server) mcpSaveDraft(r *http.Request, args json.RawMessage) (any, error
 	if may {
 		next = "Nothing is live yet. Show the person the review address. Publish it with weir_publish_draft only when they have seen this draft and asked for it to go live."
 	}
-	return map[string]any{"saved": true, "id": saved.ID, "state": saved.State, "namespace": saved.Namespace, "name": saved.Name,
-		"review_url": s.reviewURL(r, saved.ID), "may_publish": may, "warnings": checked.Warnings, "not_yet_enforced": checked.Unsupported, "next": next}, nil
+	return map[string]any{
+		"saved": true, "id": saved.ID, "state": saved.State, "namespace": saved.Namespace, "name": saved.Name,
+		"review_url": s.reviewURL(r, saved.ID), "may_publish": may, "warnings": checked.Warnings, "not_yet_enforced": checked.Unsupported, "next": next,
+	}, nil
 }
 
 // ownOrigin reports whether a page's origin is the console's.
@@ -324,15 +354,19 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		if slices.Contains(mcpVersions, in.ProtocolVersion) {
 			version = in.ProtocolVersion
 		}
-		answer(map[string]any{"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{}},
-			"serverInfo": map[string]any{"name": "weir", "title": "Weir", "version": spec.ContractVersion}, "instructions": mcpInstructions}, nil)
+		answer(map[string]any{
+			"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{}},
+			"serverInfo": map[string]any{"name": "weir", "title": "Weir", "version": spec.ContractVersion}, "instructions": mcpInstructions,
+		}, nil)
 	case "ping":
 		answer(map[string]any{}, nil)
 	case "tools/list":
 		listed := []map[string]any{}
 		for _, t := range s.offered() {
-			listed = append(listed, map[string]any{"name": t.name, "description": t.description, "inputSchema": t.schema,
-				"annotations": map[string]any{"readOnlyHint": t.reads}})
+			listed = append(listed, map[string]any{
+				"name": t.name, "description": t.description, "inputSchema": t.schema,
+				"annotations": map[string]any{"readOnlyHint": t.reads},
+			})
 		}
 		answer(map[string]any{"tools": listed}, nil)
 	case "tools/call":

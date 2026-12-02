@@ -33,11 +33,11 @@ const (
 	countRequired = "required"
 	countAll      = "all"
 
-	// maxCheckLog is how much of the end of a failed job's log is kept.
+	// MaxCheckLog is how much of the end of a failed job's log is kept.
 	maxCheckLog = 16 << 10
-	// maxChecksOutput is the most a step's output may hold.
+	// MaxChecksOutput is the most a step's output may hold.
 	maxChecksOutput = 256 << 10
-	// lowRateLimit is how few calls may be left before a wait is stretched
+	// LowRateLimit is how few calls may be left before a wait is stretched
 	// to the time the limit resets.
 	lowRateLimit = 50
 )
@@ -570,8 +570,10 @@ func (g *github) report(ctx context.Context, p *pull, v verdict) map[string]any 
 	case len(v.Counted) == 0:
 		state = "none"
 	}
-	out := map[string]any{"state": state, "head_sha": p.Head, "base": p.Base, "mergeable_state": p.MergeState,
-		"pull_request_state": strings.ToLower(p.State), "other": brief(v.Other)}
+	out := map[string]any{
+		"state": state, "head_sha": p.Head, "base": p.Base, "mergeable_state": p.MergeState,
+		"pull_request_state": strings.ToLower(p.State), "other": brief(v.Other),
+	}
 	failed := []map[string]any{}
 	var stands map[string]bool
 	if len(v.Failed) > 0 {

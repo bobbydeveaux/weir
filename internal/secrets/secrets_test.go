@@ -28,8 +28,10 @@ func TestAWorkspaceReadsOnlyItsOwnSecrets(t *testing.T) {
 		t.Errorf("rival's own secret = %q", v)
 	}
 	// Nothing a workspace can write reaches the server's settings or another workspace.
-	for _, ref := range []string{"env:WEIR_ADMIN_KEY", "env:WEIR_DATABASE_URL", "env:WEIR_SECRET__RIVAL__GITHUB_TOKEN",
-		"env:RIVAL__GITHUB_TOKEN", "env:__RIVAL__GITHUB_TOKEN", "env:github_token", "env:", "GITHUB_TOKEN", "vault:x"} {
+	for _, ref := range []string{
+		"env:WEIR_ADMIN_KEY", "env:WEIR_DATABASE_URL", "env:WEIR_SECRET__RIVAL__GITHUB_TOKEN",
+		"env:RIVAL__GITHUB_TOKEN", "env:__RIVAL__GITHUB_TOKEN", "env:github_token", "env:", "GITHUB_TOKEN", "vault:x",
+	} {
 		if v, err := r.Resolve("acme", ref); err == nil {
 			t.Errorf("acme resolved %q to %q", ref, v)
 		}
@@ -100,8 +102,13 @@ func TestEachKindOfAuthSignsTheRequest(t *testing.T) {
 		t.Errorf("a connection with no auth changed the request: %v %v", req.Header, err)
 	}
 	for _, bad := range []Auth{
-		{Kind: "magic", Secret: "env:KEY"}, {Kind: Header, Secret: "env:KEY"}, {Kind: Header, Secret: "env:KEY", Header: "Host"},
-		{Kind: Basic, Secret: "env:KEY"}, {Kind: Basic, Secret: "env:KEY", Username: "a:b"}, {Kind: Bearer}, {Secret: "env:KEY"},
+		{Kind: "magic", Secret: "env:KEY"},
+		{Kind: Header, Secret: "env:KEY"},
+		{Kind: Header, Secret: "env:KEY", Header: "Host"},
+		{Kind: Basic, Secret: "env:KEY"},
+		{Kind: Basic, Secret: "env:KEY", Username: "a:b"},
+		{Kind: Bearer},
+		{Secret: "env:KEY"},
 	} {
 		if err := bad.Check(); err == nil {
 			t.Errorf("%+v was accepted", bad)

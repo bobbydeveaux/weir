@@ -103,8 +103,10 @@ func TestAGitHubAppSignsInWithATokenForOneRepository(t *testing.T) {
 	reg := NewRegistry()
 	env := map[string]string{"WEIR_SECRET__ACME__GITHUB_APP_KEY": pemKey}
 	reg.Secrets = &secrets.Resolver{Getenv: func(k string) string { return env[k] }}
-	to := engine.Endpoint{Connection: "github", URL: gh.srv.URL, Workspace: "acme",
-		Auth: engine.Auth{Kind: secrets.GitHubApp, App: "Iv23test", Secret: "env:GITHUB_APP_KEY"}}
+	to := engine.Endpoint{
+		Connection: "github", URL: gh.srv.URL, Workspace: "acme",
+		Auth: engine.Auth{Kind: secrets.GitHubApp, App: "Iv23test", Secret: "env:GITHUB_APP_KEY"},
+	}
 	ctx := context.Background()
 
 	token, err := reg.GitHubToken(ctx, nil, to, "acme/app", GitHubRead)
@@ -224,8 +226,10 @@ func TestReadingChecksAndMergingAskForTheLeastAndNameWhatTheAppLacks(t *testing.
 	reg := NewRegistry()
 	env := map[string]string{"WEIR_SECRET__ACME__GITHUB_APP_KEY": pemKey}
 	reg.Secrets = &secrets.Resolver{Getenv: func(k string) string { return env[k] }}
-	to := engine.Endpoint{Connection: "github", URL: gh.srv.URL, Workspace: "acme",
-		Auth: engine.Auth{Kind: secrets.GitHubApp, App: "Iv23test", Secret: "env:GITHUB_APP_KEY"}}
+	to := engine.Endpoint{
+		Connection: "github", URL: gh.srv.URL, Workspace: "acme",
+		Auth: engine.Auth{Kind: secrets.GitHubApp, App: "Iv23test", Secret: "env:GITHUB_APP_KEY"},
+	}
 	// The App may write contents and nothing else, so it cannot read checks.
 	_, err = reg.GitHubToken(context.Background(), nil, to, "acme/app", GitHubChecks)
 	if err == nil || !strings.Contains(err.Error(), "checks: read") || !strings.Contains(err.Error(), "actions: read") {
@@ -258,8 +262,10 @@ func TestGitHubAppLive(t *testing.T) {
 		}
 		return ""
 	}}
-	to := engine.Endpoint{Connection: "github", URL: "https://api.github.com", Workspace: "test",
-		Auth: engine.Auth{Kind: secrets.GitHubApp, App: app, Secret: "env:GITHUB_APP_KEY"}}
+	to := engine.Endpoint{
+		Connection: "github", URL: "https://api.github.com", Workspace: "test",
+		Auth: engine.Auth{Kind: secrets.GitHubApp, App: app, Secret: "env:GITHUB_APP_KEY"},
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 

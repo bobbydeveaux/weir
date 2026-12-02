@@ -34,8 +34,10 @@ type fakeGitHub struct {
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
-	g := &fakeGitHub{tokens: map[string]bool{},
-		branches: map[string]map[string]string{"main": {"README.md": "# App\n", "src/main.go": "package main\n"}}}
+	g := &fakeGitHub{
+		tokens:   map[string]bool{},
+		branches: map[string]map[string]string{"main": {"README.md": "# App\n", "src/main.go": "package main\n"}},
+	}
 	sha := func(s string) string { return fmt.Sprintf("%x", len(s)*7919+int(s[0])) }
 	reply := func(w http.ResponseWriter, status int, body any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -98,8 +100,10 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 				return
 			}
 			if content, ok := files[file]; ok {
-				reply(w, 200, map[string]any{"type": "file", "encoding": "base64", "size": len(content), "sha": sha(content),
-					"content": base64.StdEncoding.EncodeToString([]byte(content))})
+				reply(w, 200, map[string]any{
+					"type": "file", "encoding": "base64", "size": len(content), "sha": sha(content),
+					"content": base64.StdEncoding.EncodeToString([]byte(content)),
+				})
 				return
 			}
 			var entries []map[string]any
@@ -132,9 +136,11 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			}
 			reply(w, 200, open)
 		case path == "/pulls/7":
-			reply(w, 200, map[string]any{"number": 7, "title": "Fix the greeting", "body": "It said helo.", "state": "open",
+			reply(w, 200, map[string]any{
+				"number": 7, "title": "Fix the greeting", "body": "It said helo.", "state": "open",
 				"user": map[string]string{"login": "alice"}, "head": map[string]string{"ref": "fix/greeting", "sha": "feed"},
-				"base": map[string]string{"ref": "main"}})
+				"base": map[string]string{"ref": "main"},
+			})
 		case path == "/pulls/7/files":
 			reply(w, 200, []map[string]any{{"filename": "src/main.go", "status": "modified", "additions": 1, "deletions": 1, "patch": "-helo\n+hello"}})
 		case strings.HasPrefix(path, "/issues/") && strings.HasSuffix(path, "/comments"):

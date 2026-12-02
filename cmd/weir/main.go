@@ -289,8 +289,10 @@ func (a *app) serve([]string) error {
 		}
 		// Codex reports tokens and no cost. Without prices it refuses a step
 		// that has a budget, because it could not tell when the budget was spent.
-		codex := &runner.Codex{Model: a.getenv("WEIR_CODEX_MODEL"), Env: passed,
-			USDPerMillionIn: cfg.CodexUSDPerMTokIn, USDPerMillionOut: cfg.CodexUSDPerMTokOut}
+		codex := &runner.Codex{
+			Model: a.getenv("WEIR_CODEX_MODEL"), Env: passed,
+			USDPerMillionIn: cfg.CodexUSDPerMTokIn, USDPerMillionOut: cfg.CodexUSDPerMTokOut,
+		}
 		// A decide step goes to the provider its workflow names. Steps that
 		// name none use Jev when it has a key, and Claude's small model otherwise.
 		router := runner.Router{
@@ -327,8 +329,10 @@ func (a *app) serve([]string) error {
 		public = "http://localhost" + cfg.HTTPAddr
 	}
 	// Agents on this machine reach their tools at the API's own address.
-	w := &worker.Worker{Engine: eng, Runner: r, Handlers: a.reg, ID: "weir-serve", CallbackURL: public,
-		ToolURL: "http://localhost" + cfg.HTTPAddr}
+	w := &worker.Worker{
+		Engine: eng, Runner: r, Handlers: a.reg, ID: "weir-serve", CallbackURL: public,
+		ToolURL: "http://localhost" + cfg.HTTPAddr,
+	}
 
 	// Where agents run. Beside this worker unless a launcher is named, in
 	// which case each runs in a container of its own, with every tool and
@@ -355,8 +359,10 @@ func (a *app) serve([]string) error {
 		}
 		// The model's credential reaches an agent's pod from a Secret named
 		// here. Weir itself never reads it.
-		launcher := &worker.Kubernetes{Image: image, Namespace: a.getenv("WEIR_AGENT_NAMESPACE"), Secret: a.getenv("WEIR_AGENT_SECRET"),
-			ServiceAccount: a.getenv("WEIR_AGENT_SERVICE_ACCOUNT"), CPU: a.getenv("WEIR_AGENT_CPU"), Memory: a.getenv("WEIR_AGENT_MEMORY")}
+		launcher := &worker.Kubernetes{
+			Image: image, Namespace: a.getenv("WEIR_AGENT_NAMESPACE"), Secret: a.getenv("WEIR_AGENT_SECRET"),
+			ServiceAccount: a.getenv("WEIR_AGENT_SERVICE_ACCOUNT"), CPU: a.getenv("WEIR_AGENT_CPU"), Memory: a.getenv("WEIR_AGENT_MEMORY"),
+		}
 		w.Launcher, w.Model, w.AgentURL = launcher, modelFor, a.getenv("WEIR_AGENT_URL")
 		agents = "in " + launcher.Describe()
 	case "cloudrun":
@@ -620,8 +626,10 @@ func (a *app) start(args []string) error {
 		return err
 	}
 	defer done()
-	id, created, err := eng.StartRun(a.ctx, engine.StartRequest{Namespace: namespace, Name: name,
-		Input: json.RawMessage(*input), Requester: *who, IdempotencyKey: *key})
+	id, created, err := eng.StartRun(a.ctx, engine.StartRequest{
+		Namespace: namespace, Name: name,
+		Input: json.RawMessage(*input), Requester: *who, IdempotencyKey: *key,
+	})
 	if err != nil {
 		return err
 	}

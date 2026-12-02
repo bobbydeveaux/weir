@@ -69,10 +69,12 @@ func (r *Registry) RegisterMCP(ctx context.Context, s MCPServer) ([]string, erro
 		}
 		remote, server := t.Name, s
 		name := s.Name + "." + t.Name
-		r.RegisterTool(name, Tool{Description: t.Description, InputSchema: t.InputSchema, Class: class,
+		r.RegisterTool(name, Tool{
+			Description: t.Description, InputSchema: t.InputSchema, Class: class,
 			Handler: func(ctx context.Context, c Call) (json.RawMessage, error) {
 				return server.call(ctx, remote, c.Input)
-			}})
+			},
+		})
 		names = append(names, name)
 	}
 	return names, nil
@@ -81,7 +83,8 @@ func (r *Registry) RegisterMCP(ctx context.Context, s MCPServer) ([]string, erro
 func (s MCPServer) discover(ctx context.Context) ([]engine.ConnectionTool, error) {
 	if _, err := s.rpc(ctx, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "weir", "version": "0.1"}}); err != nil {
+		"clientInfo": map[string]any{"name": "weir", "version": "0.1"},
+	}); err != nil {
 		return nil, fmt.Errorf("MCP server %s: %w", s.Name, err)
 	}
 	raw, err := s.rpc(ctx, "tools/list", map[string]any{})

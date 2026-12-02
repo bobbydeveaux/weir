@@ -58,6 +58,7 @@ func (e *editor) Name() string { return "fake" }
 func (e *editor) Decide(context.Context, runner.DecideRequest) (runner.DecideResult, error) {
 	return runner.DecideResult{}, nil
 }
+
 func (e *editor) Run(ctx context.Context, req runner.RunRequest) (runner.RunResult, error) {
 	res := runner.RunResult{Output: json.RawMessage(`{"ok": true}`)}
 	if req.Workspace == nil {
@@ -116,8 +117,10 @@ func TestAStepsDirectoryIsPreparedAndItsChangesAreKept(t *testing.T) {
 		t.Fatalf("publish: %v", err)
 	}
 
-	runID, _, err := eng.StartRun(ctx, engine.StartRequest{Namespace: "code", Name: "fix", Requester: "alice",
-		Input: json.RawMessage(`{"repo": "acme/shop"}`)})
+	runID, _, err := eng.StartRun(ctx, engine.StartRequest{
+		Namespace: "code", Name: "fix", Requester: "alice",
+		Input: json.RawMessage(`{"repo": "acme/shop"}`),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -150,8 +150,11 @@ func databaseFromParts(getenv func(string) string) string {
 	}
 	parts := []string{"host=" + quote(host)}
 	for _, p := range []struct{ key, env string }{
-		{"port", "WEIR_DATABASE_PORT"}, {"dbname", "WEIR_DATABASE_NAME"},
-		{"user", "WEIR_DATABASE_USER"}, {"password", "WEIR_DATABASE_PASSWORD"}, {"sslmode", "WEIR_DATABASE_SSLMODE"},
+		{"port", "WEIR_DATABASE_PORT"},
+		{"dbname", "WEIR_DATABASE_NAME"},
+		{"user", "WEIR_DATABASE_USER"},
+		{"password", "WEIR_DATABASE_PASSWORD"},
+		{"sslmode", "WEIR_DATABASE_SSLMODE"},
 		{"sslrootcert", "WEIR_DATABASE_SSLROOTCERT"},
 	} {
 		if v := getenv(p.env); v != "" {

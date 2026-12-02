@@ -71,6 +71,7 @@ func (f *fixer) Name() string { return "fake" }
 func (f *fixer) Decide(context.Context, runner.DecideRequest) (runner.DecideResult, error) {
 	return runner.DecideResult{}, nil
 }
+
 func (f *fixer) Run(ctx context.Context, req runner.RunRequest) (runner.RunResult, error) {
 	res := runner.RunResult{Output: json.RawMessage(`{"ok": true}`)}
 	dir, err := os.MkdirTemp("", "weir-test-fix-")
@@ -140,8 +141,10 @@ func TestAnAgentsChangesBecomeABranchAndAPullRequest(t *testing.T) {
 	update := false
 	run := func(branch string) engine.RunView {
 		t.Helper()
-		id, _, err := eng.StartRun(ctx, engine.StartRequest{Namespace: "code", Name: "fix-and-propose", Requester: "alice",
-			Input: json.RawMessage(fmt.Sprintf(`{"branch": %q, "update": %t}`, branch, update))})
+		id, _, err := eng.StartRun(ctx, engine.StartRequest{
+			Namespace: "code", Name: "fix-and-propose", Requester: "alice",
+			Input: json.RawMessage(fmt.Sprintf(`{"branch": %q, "update": %t}`, branch, update)),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
