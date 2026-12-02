@@ -1,0 +1,47 @@
+name: Quality
+
+# Once a week, and on demand: govulncheck, since a new advisory can name code
+# that has not changed; and every lint finding and pulse's full report, not
+# only what a pull request changed. The plan is in
+# docs/build/05-go-quality-tooling.md.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          check-latest: true
+      - name: govulncheck (fails the run)
+        run: make vuln
+      - name: Every lint finding (a report, until stage 6)
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          make lint-all > "$RUNNER_TEMP/lint.txt" 2>&1 || status=$?
+          {
+            echo "## golangci-lint, the whole codebase (exit $status)"
+            echo '```'
+            tail -40 "$RUNNER_TEMP/lint.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: pulse (a report)
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo '## pulse'
+            echo '```'
+            ./scripts/go-tool pulse check . --no-color --skip console
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

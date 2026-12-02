@@ -1,0 +1,6 @@
+# A released migration is never edited (CLAUDE.md), so it is not linted:
+# these are the twenty on main when sqlfluff was added. Every migration after
+# them is linted. Never add a new one here.
+engine/store/migrations/0000[1-9]_*.sql
+engine/store/migrations/0001[0-9]_*.sql
+engine/store/migrations/00020_*.sql

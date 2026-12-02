@@ -15,7 +15,8 @@ These rules apply to every person and every agent working in this repository.
 
 ```sh
 make up          # Postgres in Docker, on port 54329
-make check       # what CI runs: formatting, vet, and every test against Postgres
+make check       # what CI runs: formatting, vet, lint, vulnerabilities, new migrations' SQL, and every test against Postgres
+make lint        # golangci-lint (.golangci.yml) on what the branch changed; make lint-all shows everything
 make build       # ./bin/weir
 make spec        # the specs: their form, and that each requirement names what proves it
 make hooks       # once in each clone: run the spec checks before every commit

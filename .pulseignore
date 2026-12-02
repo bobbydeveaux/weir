@@ -1,0 +1,7 @@
+# What the pulse gate leaves out: one glob, or a directory ending in /, per
+# line. Complexity is measured on production code, as .golangci.yml measures
+# it: table tests are long by design, blob/blobtest is the shared test suite
+# every file store runs, and .github/ holds shell, not Go.
+*_test.go
+blob/blobtest/
+.github/

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs sqlfluff at the version this repository is checked against: its
+# published image, pinned by digest, so that nobody needs Python and everyone,
+# CI included, gets the same answer. The repository is mounted read-only and
+# the container has no network: ./scripts/sqlfluff lint
+#
+# To move to a new version, change the tag and the digest together (the
+# digest of the multi-platform index, from `docker buildx imagetools inspect
+# sqlfluff/sqlfluff:<tag>`), in a pull request of its own.
+set -eu
+image=sqlfluff/sqlfluff:4.5.0@sha256:8a408e8f236e922fc128e06d634c74f4c683394970c8ffc5d44100a341e3adf0
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+exec docker run --rm --network none -v "$root:/sql:ro" -w /sql "$image" "$@"
