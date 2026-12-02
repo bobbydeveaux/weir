@@ -152,7 +152,10 @@ func CallTool(ctx context.Context, eng *engine.Engine, reg *Registry, token, nam
 		return nil, fmt.Errorf("record the tool call: %w", recErr)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrToolFailed, err)
+		// The tool's own error is told, not wrapped: a caller that asks
+		// whether this is a not-found or a not-allowed must hear only that
+		// the tool failed, or a failing tool would be answered as a 404.
+		return nil, fmt.Errorf("%w: %v", ErrToolFailed, err) //nolint:errorlint // see above: wrapping would change the HTTP status
 	}
 	return out, nil
 }

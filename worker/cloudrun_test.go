@@ -53,15 +53,15 @@ func newFakeGoogle(t *testing.T, outcome string) *fakeGoogle {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case path == "/v2/projects/hackspace/locations/europe-west1/jobs/weir-agent:run":
+		switch path {
+		case "/v2/projects/hackspace/locations/europe-west1/jobs/weir-agent:run":
 			f.ranPath = path
 			_ = json.NewDecoder(r.Body).Decode(&f.ran)
 			_, _ = io.WriteString(w, `{"name": "projects/hackspace/locations/europe-west1/operations/op1", "metadata": {"name": "`+run+`"}}`)
-		case path == "/v2/"+run+":cancel":
+		case "/v2/" + run + ":cancel":
 			f.cancelled++
 			_, _ = io.WriteString(w, `{}`)
-		case path == "/v2/"+run:
+		case "/v2/" + run:
 			f.polls++
 			_, _ = io.WriteString(w, f.state())
 		default:

@@ -555,7 +555,7 @@ func TestADraftPublishedAtTheSameMomentAsSomethingElseIsStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }() // does nothing once committed
 	_, err = tx.Exec(ctx, `
 		WITH t AS (INSERT INTO templates (workspace_id, key) VALUES ($1::uuid, 'reply') RETURNING id)
 		INSERT INTO template_versions (template_id, version, body, body_hash, published_by)
@@ -595,7 +595,7 @@ func TestADraftPublishedAtTheSameMomentAsSomethingElseIsStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hold.Rollback(ctx)
+	defer func() { _ = hold.Rollback(ctx) }() // does nothing once committed
 	if _, err := hold.Exec(ctx, `INSERT INTO definitions (workspace_id, namespace, name) VALUES ($1::uuid, 'support', 'filing')`, acme); err != nil {
 		t.Fatal(err)
 	}

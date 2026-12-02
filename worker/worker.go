@@ -66,16 +66,16 @@ type permanent struct{ err error }
 func (p permanent) Error() string { return p.err.Error() }
 func (p permanent) Unwrap() error { return p.err }
 
-// notYet is a handler's answer that its work is not ready.
-type notYet struct{ after time.Duration }
+// notYetError is a handler's answer that its work is not ready.
+type notYetError struct{ after time.Duration }
 
-func (n notYet) Error() string { return "not ready; to be run again in " + n.after.String() }
+func (n notYetError) Error() string { return "not ready; to be run again in " + n.after.String() }
 
 // NotYet is returned by a handler whose work is not ready. The step is run
 // again after the delay, with the same input and idempotency key, and uses
 // none of its attempts. The step's timeout is the limit on how long that
 // goes on.
-func NotYet(after time.Duration) error { return notYet{after} }
+func NotYet(after time.Duration) error { return notYetError{after} }
 
 // Permanent wraps an error to say that retrying will not help.
 func Permanent(err error) error { return permanent{err} }
@@ -525,7 +525,7 @@ func (w *Worker) deterministic(ctx context.Context, work *engine.Work) error {
 	}
 	out, err := h(ctx, Call{Input: work.Input, IdempotencyKey: work.IdempotencyKey, RunID: work.RunID, Step: work.Step.ID,
 		Tries: work.Deferred, Waited: work.Waited})
-	var wait notYet
+	var wait notYetError
 	if errors.As(err, &wait) {
 		return w.Engine.Defer(ctx, work.Token, wait.after)
 	}

@@ -109,7 +109,7 @@ func judge(p *pull, count string, named []string) verdict {
 	seen := map[string]bool{}
 	for _, c := range p.Checks {
 		seen[c.Name] = true
-		if !(count == countAll || c.Required || isNamed[c.Name]) {
+		if count != countAll && !c.Required && !isNamed[c.Name] {
 			v.Other = append(v.Other, c)
 			continue
 		}

@@ -44,10 +44,9 @@ func (c *container) Launch(ctx context.Context, start worker.AgentStart) error {
 // boxed stands in for the model inside the container. It works in the
 // directory it is given, as a real agent would.
 type boxed struct {
-	seen   runner.RunRequest
-	found  string
-	change func(dir string)
-	fail   error
+	seen  runner.RunRequest
+	found string
+	fail  error
 }
 
 func (c *boxed) Name() string { return "fake" }
