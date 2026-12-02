@@ -310,21 +310,9 @@ func (w *Worker) Run(ctx context.Context) error {
 	w.defaults()
 	// Hooks are sent from their own loop, so that an application hears about
 	// a run promptly even while this worker is busy with a long step.
-	go func() {
-		for ctx.Err() == nil {
-			if _, err := w.DeliverHooks(ctx); err != nil && ctx.Err() == nil {
-				fmt.Fprintf(os.Stderr, "weir: delivering hooks: %v\n", err)
-			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(500 * time.Millisecond):
-			}
-		}
-	}()
+	go w.keepDeliveringHooks(ctx)
 
-	slots := make(chan struct{}, w.Concurrency)
-	failed := make(chan error, 1)
-	var running sync.WaitGroup
+	steps := &held{w: w, slots: make(chan struct{}, w.Concurrency), failed: make(chan error, 1)}
 	var first error
 	lastSweep := time.Time{}
 	for ctx.Err() == nil && first == nil {
@@ -335,58 +323,14 @@ func (w *Worker) Run(ctx context.Context) error {
 			}
 			lastSweep = time.Now()
 		}
-		// Wait for a slot, but not for longer than the next sweep is due:
-		// a worker whose slots are all busy still sweeps.
-		select {
-		case slots <- struct{}{}:
-		case first = <-failed:
-			continue
-		case <-ctx.Done():
-			continue
-		case <-time.After(time.Until(lastSweep.Add(sweepEvery))):
-			continue
-		}
-		select {
-		case first = <-failed: // a step failed while this one waited for its slot
-			<-slots
-			continue
-		default:
-		}
-		work, err := w.claim(ctx)
-		if err != nil {
-			<-slots
-			if ctx.Err() == nil {
-				first = err
-			}
-			continue
-		}
-		if work == nil {
-			<-slots
-			select {
-			case first = <-failed:
-			case <-ctx.Done():
-			case <-time.After(w.Idle):
-			}
-			continue
-		}
-		running.Add(1)
-		go func() {
-			defer running.Done()
-			defer func() { <-slots }()
-			if err := w.run(ctx, work); err != nil && ctx.Err() == nil {
-				select {
-				case failed <- err:
-				default: // an earlier error is already being returned
-				}
-			}
-		}()
+		first = steps.startNext(ctx, lastSweep.Add(sweepEvery))
 	}
 	// The steps already held are left to finish, not cancelled: each may have
 	// spent money on a model, and a cancelled one would only be run again.
-	running.Wait()
+	steps.running.Wait()
 	if first == nil {
 		select {
-		case first = <-failed:
+		case first = <-steps.failed:
 		default:
 		}
 	}
@@ -394,6 +338,94 @@ func (w *Worker) Run(ctx context.Context) error {
 		return nil
 	}
 	return first
+}
+
+// keepDeliveringHooks sends the hooks that are due, twice a second, until ctx
+// is cancelled.
+func (w *Worker) keepDeliveringHooks(ctx context.Context) {
+	for ctx.Err() == nil {
+		if _, err := w.DeliverHooks(ctx); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "weir: delivering hooks: %v\n", err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// held is the steps one call of Run holds: a slot for each it may run at
+// once, and the first error any of them returned.
+type held struct {
+	w       *Worker
+	slots   chan struct{}
+	failed  chan error
+	running sync.WaitGroup
+}
+
+// startNext claims one step and starts it in a goroutine of its own, once a
+// slot is free. It returns early, having started nothing, when sweepDue
+// comes, when ctx is cancelled or when nothing is ready. The error it returns
+// is the one Run is to stop with: a step's, or the claim's.
+func (h *held) startNext(ctx context.Context, sweepDue time.Time) error {
+	free, err := h.slot(ctx, sweepDue)
+	if !free {
+		return err
+	}
+	work, err := h.w.claim(ctx)
+	if err != nil {
+		<-h.slots
+		if ctx.Err() == nil {
+			return err
+		}
+		return nil
+	}
+	if work == nil {
+		<-h.slots
+		select {
+		case err := <-h.failed:
+			return err
+		case <-ctx.Done():
+		case <-time.After(h.w.Idle):
+		}
+		return nil
+	}
+	h.running.Add(1)
+	go func() {
+		defer h.running.Done()
+		defer func() { <-h.slots }()
+		if err := h.w.run(ctx, work); err != nil && ctx.Err() == nil {
+			select {
+			case h.failed <- err:
+			default: // an earlier error is already being returned
+			}
+		}
+	}()
+	return nil
+}
+
+// slot takes a slot and reports whether it did. It does not when a step has
+// failed, whose error it returns, when ctx is cancelled, or when sweepDue
+// comes first.
+func (h *held) slot(ctx context.Context, sweepDue time.Time) (bool, error) {
+	// Wait for a slot, but not for longer than the next sweep is due:
+	// a worker whose slots are all busy still sweeps.
+	select {
+	case h.slots <- struct{}{}:
+	case err := <-h.failed:
+		return false, err
+	case <-ctx.Done():
+		return false, nil
+	case <-time.After(time.Until(sweepDue)):
+		return false, nil
+	}
+	select {
+	case err := <-h.failed: // a step failed while this one waited for its slot
+		<-h.slots
+		return false, err
+	default:
+	}
+	return true, nil
 }
 
 // DeliverHooks sends every hook that is due and returns how many arrived.
@@ -592,49 +624,8 @@ func (w *Worker) ai(ctx context.Context, work *engine.Work) error {
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(st.Budget.Minutes*float64(time.Minute)))
 		defer cancel()
 	}
-	if st.Tools != nil {
-		// The agent is told about only the tools this step lists, and reaches
-		// them only through Weir, presenting this attempt's token.
-		names := append(append([]string{}, st.Tools.Read...), st.Tools.Write...)
-		req.Tools = DescribeFor(ctx, w.Engine, w.Handlers, work.RunID, names...)
-		req.ToolURL, req.ToolToken = strings.TrimRight(w.toolURL(), "/"), work.Token
-	}
-	for _, ref := range st.Files {
-		files, err := w.files(ctx, work, ref)
-		if err != nil {
-			return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, engine.Failure{
-				Type:    "file_unavailable",
-				Message: err.Error(), Retryable: true, Actor: w.ID,
-			})
-		}
-		req.Files = append(req.Files, files...)
-	}
-	if st.Shell != nil {
-		req.Shell = &runner.Shell{Hosts: st.Shell.Hosts}
-	}
-	if ws := st.Workspace; ws != nil {
-		prepare, ok := w.Handlers.workspace(ws.Handler)
-		if !ok {
-			return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, engine.Failure{
-				Type:    "workspace_unavailable",
-				Message: fmt.Sprintf("nothing is registered on this worker to prepare a directory as %q", ws.Handler), Actor: w.ID,
-			})
-		}
-		call := Call{Input: work.Input, IdempotencyKey: work.IdempotencyKey, RunID: work.RunID, Step: st.ID}
-		req.Workspace = &runner.Workspace{Prepare: func(ctx context.Context, dir string) (runner.Prepared, error) {
-			return prepare(ctx, Workspace{Call: call, Dir: dir, With: ws.With})
-		}, Discard: ws.Discard}
-	}
-	if st.Writes != nil || st.Workspace != nil {
-		// The agent is told which paths are off limits. That is a courtesy:
-		// what it changed is checked below, whatever it was told.
-		if rules := st.Writes.Rules(); rules != "" {
-			req.System = strings.TrimSpace(req.System + "\n\n" + rules)
-		}
-		// A step with a workspace always has limits on what it may change.
-		limit := runner.WriteLimit{}
-		limit.MaxFiles, limit.MaxBytes = st.Writes.Limits()
-		req.Writes = &limit
+	if refused := w.equip(ctx, work, &req); refused != nil {
+		return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, *refused)
 	}
 	// With a launcher, the agent runs in a container of its own. Without
 	// one, it runs beside this worker.
@@ -651,38 +642,106 @@ func (w *Worker) ai(ctx context.Context, work *engine.Work) error {
 	}
 	call := w.call(work, st.Prompt, system, prompt, response, res.Usage, err)
 	done := context.WithoutCancel(ctx)
+	if failure := w.runFailure(err, res, allowed, limited, of); failure != nil {
+		return w.Engine.Fail(done, work.Token, *failure, call)
+	}
+	return w.keep(done, work, res, call)
+}
+
+// equip adds to an ai step's request what the step gives its agent: its
+// tools, its files, a shell, a working directory and the limits on what it
+// may change. It returns the failure to record when something the step needs
+// cannot be had, and nil otherwise.
+func (w *Worker) equip(ctx context.Context, work *engine.Work, req *runner.RunRequest) *engine.Failure {
+	st := work.Step
+	if st.Tools != nil {
+		// The agent is told about only the tools this step lists, and reaches
+		// them only through Weir, presenting this attempt's token.
+		names := append(append([]string{}, st.Tools.Read...), st.Tools.Write...)
+		req.Tools = DescribeFor(ctx, w.Engine, w.Handlers, work.RunID, names...)
+		req.ToolURL, req.ToolToken = strings.TrimRight(w.toolURL(), "/"), work.Token
+	}
+	for _, ref := range st.Files {
+		files, err := w.files(ctx, work, ref)
+		if err != nil {
+			return &engine.Failure{
+				Type:    "file_unavailable",
+				Message: err.Error(), Retryable: true, Actor: w.ID,
+			}
+		}
+		req.Files = append(req.Files, files...)
+	}
+	if st.Shell != nil {
+		req.Shell = &runner.Shell{Hosts: st.Shell.Hosts}
+	}
+	if ws := st.Workspace; ws != nil {
+		prepare, ok := w.Handlers.workspace(ws.Handler)
+		if !ok {
+			return &engine.Failure{
+				Type:    "workspace_unavailable",
+				Message: fmt.Sprintf("nothing is registered on this worker to prepare a directory as %q", ws.Handler), Actor: w.ID,
+			}
+		}
+		call := Call{Input: work.Input, IdempotencyKey: work.IdempotencyKey, RunID: work.RunID, Step: st.ID}
+		req.Workspace = &runner.Workspace{Prepare: func(ctx context.Context, dir string) (runner.Prepared, error) {
+			return prepare(ctx, Workspace{Call: call, Dir: dir, With: ws.With})
+		}, Discard: ws.Discard}
+	}
+	if st.Writes != nil || st.Workspace != nil {
+		// The agent is told which paths are off limits. That is a courtesy:
+		// what it changed is checked afterwards, whatever it was told.
+		if rules := st.Writes.Rules(); rules != "" {
+			req.System = strings.TrimSpace(req.System + "\n\n" + rules)
+		}
+		// A step with a workspace always has limits on what it may change.
+		limit := runner.WriteLimit{}
+		limit.MaxFiles, limit.MaxBytes = st.Writes.Limits()
+		req.Writes = &limit
+	}
+	return nil
+}
+
+// runFailure says how an ai step failed, given what its model call returned
+// and what it was allowed to spend, or nil when the call is to be kept.
+func (w *Worker) runFailure(err error, res runner.RunResult, allowed float64, limited bool, of string) *engine.Failure {
 	if errors.Is(err, runner.ErrNoShell) {
 		// Trying again cannot help: the server has to be set up differently.
-		return w.Engine.Fail(done, work.Token, engine.Failure{Type: "shell_unavailable", Message: err.Error(), Actor: w.ID}, call)
+		return &engine.Failure{Type: "shell_unavailable", Message: err.Error(), Actor: w.ID}
 	}
 	if errors.Is(err, runner.ErrNoBudget) {
 		// The same: the provider needs prices before it can hold a step to a budget.
-		return w.Engine.Fail(done, work.Token, engine.Failure{Type: "budget_unenforceable", Message: err.Error(), Actor: w.ID}, call)
+		return &engine.Failure{Type: "budget_unenforceable", Message: err.Error(), Actor: w.ID}
 	}
 	if err != nil && (errors.Is(err, runner.ErrBudget) || limited && res.Usage.CostUSD >= allowed-cent) {
 		// The call was stopped at its limit, or failed having spent all it
 		// was allowed. Another attempt would have nothing left to spend.
-		return w.Engine.Fail(done, work.Token, engine.Failure{
+		return &engine.Failure{
 			Type: "budget_exceeded",
 			Message: fmt.Sprintf("the call failed after spending $%.2f of the $%.2f it was allowed by %s: %s",
 				res.Usage.CostUSD, allowed, of, err),
 			Actor: w.ID, CostUSD: res.Usage.CostUSD,
-		}, call)
+		}
 	}
 	if err != nil {
-		return w.Engine.Fail(done, work.Token, engine.Failure{
+		return &engine.Failure{
 			Type: "runner_failed", Message: err.Error(),
 			Retryable: true, Actor: w.ID, CostUSD: res.Usage.CostUSD,
-		}, call)
+		}
 	}
 	if limited && res.Usage.CostUSD > allowed {
 		// A runner that cannot stop itself is caught here, after the money has gone.
-		return w.Engine.Fail(done, work.Token, engine.Failure{
+		return &engine.Failure{
 			Type:    "budget_exceeded",
 			Message: fmt.Sprintf("the call spent $%.2f, and was allowed $%.2f by %s", res.Usage.CostUSD, allowed, of),
 			Actor:   w.ID, CostUSD: res.Usage.CostUSD,
-		}, call)
+		}
 	}
+	return nil
+}
+
+// keep completes an ai step whose model call succeeded, keeping the files its
+// agent wrote. Ctx must be one that the step's own timeout does not cancel.
+func (w *Worker) keep(ctx context.Context, work *engine.Work, res runner.RunResult, call engine.AICall) error {
 	// What the agent wrote is kept before the step completes, and recorded as
 	// part of completing it. If the step does not complete, it is dropped.
 	produced := make([]engine.NewFile, 0, len(res.Files))
@@ -692,22 +751,22 @@ func (w *Worker) ai(ctx context.Context, work *engine.Work) error {
 		paths = append(paths, f.Name)
 	}
 	// One change to a path the step may not touch, and nothing is kept.
-	if why := st.Writes.Refuse(paths); why != "" {
-		return w.Engine.Fail(done, work.Token, engine.Failure{
+	if why := work.Step.Writes.Refuse(paths); why != "" {
+		return w.Engine.Fail(ctx, work.Token, engine.Failure{
 			Type: "path_forbidden", Message: why,
 			Retryable: true, Actor: w.ID, CostUSD: res.Usage.CostUSD,
 		}, call)
 	}
-	kept, err := w.Engine.KeepFiles(done, work.RunID, produced)
+	kept, err := w.Engine.KeepFiles(ctx, work.RunID, produced)
 	if err != nil {
-		return w.Engine.Fail(done, work.Token, engine.Failure{
+		return w.Engine.Fail(ctx, work.Token, engine.Failure{
 			Type: "files_not_kept", Message: err.Error(),
 			Retryable: true, Actor: w.ID, CostUSD: res.Usage.CostUSD,
 		}, call)
 	}
-	err = w.Engine.Complete(done, work.Token, engine.Result{Output: res.Output, Actor: w.ID, Calls: []engine.AICall{call}, Files: kept})
+	err = w.Engine.Complete(ctx, work.Token, engine.Result{Output: res.Output, Actor: w.ID, Calls: []engine.AICall{call}, Files: kept})
 	if err != nil {
-		w.Engine.DropFiles(done, kept)
+		w.Engine.DropFiles(ctx, kept)
 	}
 	return err
 }
@@ -823,6 +882,14 @@ func (w *Worker) external(ctx context.Context, work *engine.Work) error {
 		return w.Engine.Park(ctx, work.Token)
 	}
 
+	return w.poll(ctx, work, body)
+}
+
+// poll decides what becomes of an external step that polls, from the reply
+// to its call: the step completes when the reply is the one it waits for,
+// and is otherwise run again after its delay.
+func (w *Worker) poll(ctx context.Context, work *engine.Work, body []byte) error {
+	st := work.Step
 	var response any
 	if err := json.Unmarshal(body, &response); err != nil {
 		return w.Engine.Fail(ctx, work.Token, engine.Failure{Type: "response_invalid", Message: "the reply was not JSON", Retryable: true, Actor: w.ID})

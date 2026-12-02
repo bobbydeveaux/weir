@@ -209,25 +209,11 @@ func (c *CloudRun) wait(ctx context.Context, run string) error {
 	if every == 0 {
 		every = 3 * time.Second
 	}
-	stop := func() error {
-		done, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-		defer cancel()
-		_ = c.call(done, http.MethodPost, run+":cancel", map[string]any{}, nil)
-		return fmt.Errorf("stopped waiting for the agent's job: %w", ctx.Err())
-	}
 	for {
-		var state struct {
-			Succeeded  int    `json:"succeededCount"`
-			Failed     int    `json:"failedCount"`
-			Cancelled  int    `json:"cancelledCount"`
-			LogURI     string `json:"logUri"`
-			Conditions []struct {
-				Type, State, Message string
-			} `json:"conditions"`
-		}
+		var state execution
 		if err := c.call(ctx, http.MethodGet, run, nil, &state); err != nil {
 			if ctx.Err() != nil {
-				return stop()
+				return c.stop(ctx, run)
 			}
 			return err
 		}
@@ -235,22 +221,49 @@ func (c *CloudRun) wait(ctx context.Context, run string) error {
 		case state.Succeeded > 0:
 			return nil
 		case state.Failed > 0 || state.Cancelled > 0:
-			why := "the agent's job failed"
-			for _, cond := range state.Conditions {
-				if cond.State == "CONDITION_FAILED" && cond.Message != "" {
-					why += ": " + cond.Message
-					break
-				}
-			}
-			if state.LogURI != "" {
-				why += ". Its log is at " + state.LogURI
-			}
-			return errors.New(why)
+			return state.failure()
 		}
 		select {
 		case <-ctx.Done():
-			return stop()
+			return c.stop(ctx, run)
 		case <-time.After(every):
 		}
 	}
+}
+
+// stop cancels a run of the job that is no longer waited for, and returns why
+// the waiting ended. Ctx has ended by then, so the call to cancel is made
+// without it, and given a short time of its own.
+func (c *CloudRun) stop(ctx context.Context, run string) error {
+	done, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	_ = c.call(done, http.MethodPost, run+":cancel", map[string]any{}, nil)
+	return fmt.Errorf("stopped waiting for the agent's job: %w", ctx.Err())
+}
+
+// execution is what Cloud Run says of one run of the job.
+type execution struct {
+	Succeeded  int    `json:"succeededCount"`
+	Failed     int    `json:"failedCount"`
+	Cancelled  int    `json:"cancelledCount"`
+	LogURI     string `json:"logUri"`
+	Conditions []struct {
+		Type, State, Message string
+	} `json:"conditions"`
+}
+
+// failure says why a run of the job that failed or was cancelled did, and
+// where its log is, as far as Cloud Run told.
+func (e execution) failure() error {
+	why := "the agent's job failed"
+	for _, cond := range e.Conditions {
+		if cond.State == "CONDITION_FAILED" && cond.Message != "" {
+			why += ": " + cond.Message
+			break
+		}
+	}
+	if e.LogURI != "" {
+		why += ". Its log is at " + e.LogURI
+	}
+	return errors.New(why)
 }

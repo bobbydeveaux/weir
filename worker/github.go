@@ -121,18 +121,7 @@ func (g *github) do(ctx context.Context, method, path string, body, out any) (in
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if g.to.Auth.Kind == secrets.GitHubApp {
-		// A token for this one repository, with the least this call needs.
-		needs := g.needs
-		if needs == nil {
-			needs = githubNeeds(method, path)
-		}
-		token, err := g.reg.GitHubToken(ctx, g.client, g.to, g.repo, needs)
-		if err != nil {
-			return 0, err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-	} else if err := g.reg.sign(req, g.to); err != nil {
+	if err := g.authorise(ctx, req, method, path); err != nil {
 		return 0, err
 	}
 	resp, err := g.client.Do(req)
@@ -142,27 +131,7 @@ func (g *github) do(ctx context.Context, method, path string, body, out any) (in
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode >= 300 {
-		var e struct {
-			Message string            `json:"message"`
-			Errors  []json.RawMessage `json:"errors"`
-		}
-		_ = json.Unmarshal(raw, &e)
-		if e.Message == "" {
-			e.Message = http.StatusText(resp.StatusCode)
-		}
-		// "Validation Failed" says nothing on its own; the reasons are beside it.
-		for _, reason := range e.Errors {
-			var detail struct {
-				Message, Field, Code string
-			}
-			if json.Unmarshal(reason, &detail) != nil || (detail.Message == "" && detail.Field == "") {
-				var text string
-				_ = json.Unmarshal(reason, &text)
-				detail.Message = text
-			}
-			e.Message += "; " + strings.TrimSpace(detail.Field+" "+detail.Code+" "+detail.Message)
-		}
-		return resp.StatusCode, fmt.Errorf("GitHub said %d: %s", resp.StatusCode, e.Message)
+		return resp.StatusCode, githubRefusal(resp.StatusCode, raw)
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -170,6 +139,50 @@ func (g *github) do(ctx context.Context, method, path string, body, out any) (in
 		}
 	}
 	return resp.StatusCode, nil
+}
+
+// authorise adds the connection's credential to a call to a repository.
+func (g *github) authorise(ctx context.Context, req *http.Request, method, path string) error {
+	if g.to.Auth.Kind != secrets.GitHubApp {
+		return g.reg.sign(req, g.to)
+	}
+	// A token for this one repository, with the least this call needs.
+	needs := g.needs
+	if needs == nil {
+		needs = githubNeeds(method, path)
+	}
+	token, err := g.reg.GitHubToken(ctx, g.client, g.to, g.repo, needs)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	return nil
+}
+
+// githubRefusal is the error for a reply that is not a success, with the
+// reasons GitHub gave in its body.
+func githubRefusal(status int, raw []byte) error {
+	var e struct {
+		Message string            `json:"message"`
+		Errors  []json.RawMessage `json:"errors"`
+	}
+	_ = json.Unmarshal(raw, &e)
+	if e.Message == "" {
+		e.Message = http.StatusText(status)
+	}
+	// "Validation Failed" says nothing on its own; the reasons are beside it.
+	for _, reason := range e.Errors {
+		var detail struct {
+			Message, Field, Code string
+		}
+		if json.Unmarshal(reason, &detail) != nil || (detail.Message == "" && detail.Field == "") {
+			var text string
+			_ = json.Unmarshal(reason, &text)
+			detail.Message = text
+		}
+		e.Message += "; " + strings.TrimSpace(detail.Field+" "+detail.Code+" "+detail.Message)
+	}
+	return fmt.Errorf("GitHub said %d: %s", status, e.Message)
 }
 
 // contentPath escapes a file path for the API, keeping its slashes.
@@ -225,12 +238,51 @@ func (g *github) defaultBranch(ctx context.Context) (string, error) {
 	return repo.DefaultBranch, nil
 }
 
-// RegisterGitHubTools adds the GitHub tools to the registry. A step lists the
-// ones it may use; the read ones under read, the others under write.
-func RegisterGitHubTools(reg *Registry, eng *engine.Engine, client *http.Client) {
+// githubHandlers is what the GitHub tools and handlers are registered with.
+// Each call uses it to find its connection.
+type githubHandlers struct {
+	reg    *Registry
+	eng    *engine.Engine
+	client *http.Client
+}
+
+// githubClient is the client the GitHub tools and handlers use when they are
+// given none. A call carries a credential, so a redirect to another host is
+// not followed.
+func githubClient(client *http.Client) *http.Client {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second, CheckRedirect: secrets.SameHost}
 	}
+	return client
+}
+
+// tool makes a tool's handler from run, which is given the connection and
+// the repository the call names, and the call's arguments.
+func (h githubHandlers) tool(run func(ctx context.Context, g *github, raw json.RawMessage) (any, error)) Handler {
+	return func(ctx context.Context, c Call) (json.RawMessage, error) {
+		var b struct {
+			Connection string `json:"connection"`
+			Repo       string `json:"repo"`
+		}
+		if err := json.Unmarshal(c.Input, &b); err != nil {
+			return nil, fmt.Errorf("arguments: %w", err)
+		}
+		g, err := githubFor(ctx, h.reg, h.eng, h.client, c.RunID, b.Connection, b.Repo)
+		if err != nil {
+			return nil, err
+		}
+		out, err := run(ctx, g, c.Input)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	}
+}
+
+// RegisterGitHubTools adds the GitHub tools to the registry. A step lists the
+// ones it may use; the read ones under read, the others under write.
+func RegisterGitHubTools(reg *Registry, eng *engine.Engine, client *http.Client) {
+	h := githubHandlers{reg: reg, eng: eng, client: githubClient(client)}
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	common := map[string]any{
 		"connection": str(`The connection to use. Defaults to "github".`),
@@ -242,166 +294,31 @@ func RegisterGitHubTools(reg *Registry, eng *engine.Engine, client *http.Client)
 		}
 		return map[string]any{"type": "object", "required": required, "properties": props, "additionalProperties": false}
 	}
-	type base struct {
-		Connection string `json:"connection"`
-		Repo       string `json:"repo"`
-	}
 	tool := func(name, class, desc string, input map[string]any, run func(ctx context.Context, g *github, raw json.RawMessage) (any, error)) {
-		reg.RegisterTool(name, Tool{
-			Class: class, Description: desc, InputSchema: input,
-			Handler: func(ctx context.Context, c Call) (json.RawMessage, error) {
-				var b base
-				if err := json.Unmarshal(c.Input, &b); err != nil {
-					return nil, fmt.Errorf("arguments: %w", err)
-				}
-				g, err := githubFor(ctx, reg, eng, client, c.RunID, b.Connection, b.Repo)
-				if err != nil {
-					return nil, err
-				}
-				out, err := run(ctx, g, c.Input)
-				if err != nil {
-					return nil, err
-				}
-				return json.Marshal(out)
-			},
-		})
+		reg.RegisterTool(name, Tool{Class: class, Description: desc, InputSchema: input, Handler: h.tool(run)})
 	}
 
 	tool("github.get_file", engine.ToolRead, "Read one file from a repository. Returns its text.",
 		schema([]string{"path"}, map[string]any{
 			"path": str("The file's path in the repository."),
 			"ref":  str("A branch, tag or commit. Defaults to the default branch."),
-		}),
-		func(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
-			var in struct{ Path, Ref string }
-			_ = json.Unmarshal(raw, &in)
-			path, err := contentPath(in.Path)
-			if err != nil {
-				return nil, err
-			}
-			if path == "" {
-				return nil, errors.New("say which file to read")
-			}
-			text, sha, err := g.file(ctx, path, in.Ref)
-			if err != nil {
-				return nil, err
-			}
-			if sha == "" {
-				return nil, fmt.Errorf("%s is not in the repository", in.Path)
-			}
-			return map[string]any{"path": in.Path, "content": text}, nil
-		})
+		}), getFile)
 
 	tool("github.list_files", engine.ToolRead, "List the files and directories in one directory of a repository.",
 		schema(nil, map[string]any{
 			"path": str("The directory's path. Leave out for the top of the repository."),
 			"ref":  str("A branch, tag or commit. Defaults to the default branch."),
-		}),
-		func(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
-			var in struct{ Path, Ref string }
-			_ = json.Unmarshal(raw, &in)
-			path, err := contentPath(in.Path)
-			if err != nil {
-				return nil, err
-			}
-			var entries []struct {
-				Name string `json:"name"`
-				Path string `json:"path"`
-				Type string `json:"type"`
-				Size int64  `json:"size"`
-			}
-			if _, err := g.do(ctx, http.MethodGet, "/contents/"+path+refQuery(in.Ref), nil, &entries); err != nil {
-				return nil, err
-			}
-			return map[string]any{"entries": entries}, nil
-		})
+		}), listFiles)
 
 	tool("github.get_pull_request", engine.ToolRead, "Read a pull request: its title, description, branches and the files it changes.",
 		schema([]string{"number"}, map[string]any{"number": map[string]any{"type": "integer", "description": "The pull request's number."}}),
-		func(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
-			var in struct{ Number int }
-			_ = json.Unmarshal(raw, &in)
-			if in.Number <= 0 {
-				return nil, errors.New("say which pull request, by its number")
-			}
-			var pr struct {
-				Number int    `json:"number"`
-				Title  string `json:"title"`
-				Body   string `json:"body"`
-				State  string `json:"state"`
-				Draft  bool   `json:"draft"`
-				User   struct {
-					Login string `json:"login"`
-				} `json:"user"`
-				Head struct {
-					Ref string `json:"ref"`
-					SHA string `json:"sha"`
-				} `json:"head"`
-				Base struct {
-					Ref string `json:"ref"`
-				} `json:"base"`
-			}
-			if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", in.Number), nil, &pr); err != nil {
-				return nil, err
-			}
-			var files []struct {
-				Filename  string `json:"filename"`
-				Status    string `json:"status"`
-				Additions int    `json:"additions"`
-				Deletions int    `json:"deletions"`
-				Patch     string `json:"patch"`
-			}
-			if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d/files?per_page=%d", in.Number, maxGitHubFiles), nil, &files); err != nil {
-				return nil, err
-			}
-			for i := range files {
-				if len(files[i].Patch) > maxGitHubPatch {
-					files[i].Patch = files[i].Patch[:maxGitHubPatch] + "\n… cut short"
-				}
-			}
-			return map[string]any{
-				"number": pr.Number, "title": pr.Title, "description": pr.Body, "state": pr.State, "draft": pr.Draft,
-				"author": pr.User.Login, "head": pr.Head.Ref, "head_sha": pr.Head.SHA, "base": pr.Base.Ref, "files": files,
-			}, nil
-		})
+		getPullRequest)
 
 	tool("github.create_branch", engine.ToolWrite, "Create a branch. If it already exists, that is not an error.",
 		schema([]string{"branch"}, map[string]any{
 			"branch": str("The new branch's name."),
 			"from":   str("The branch to start from. Defaults to the default branch."),
-		}),
-		func(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
-			var in struct{ Branch, From string }
-			_ = json.Unmarshal(raw, &in)
-			if !githubBranch.MatchString(in.Branch) || strings.Contains(in.Branch, "..") {
-				return nil, errors.New("the branch name must be letters, digits, dots, hyphens, underscores and slashes")
-			}
-			from := in.From
-			if from == "" {
-				var err error
-				if from, err = g.defaultBranch(ctx); err != nil {
-					return nil, err
-				}
-			}
-			var ref struct {
-				Object struct {
-					SHA string `json:"sha"`
-				} `json:"object"`
-			}
-			if _, err := g.do(ctx, http.MethodGet, "/git/ref/heads/"+from, nil, &ref); err != nil {
-				return nil, fmt.Errorf("the branch %s to start from: %w", from, err)
-			}
-			status, err := g.do(ctx, http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/" + in.Branch, "sha": ref.Object.SHA}, nil)
-			if status == http.StatusUnprocessableEntity {
-				// GitHub answers 422 when the reference exists. A retry of this
-				// step must not fail for having succeeded the first time.
-				return map[string]any{"branch": in.Branch, "created": false, "from": from}, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"branch": in.Branch, "created": true, "from": from}, nil
-		})
+		}), createBranch)
 
 	tool("github.put_file", engine.ToolWrite,
 		"Create or replace one file on a branch, as a commit. It cannot write to the default branch: write to a branch and open a pull request.",
@@ -410,48 +327,7 @@ func RegisterGitHubTools(reg *Registry, eng *engine.Engine, client *http.Client)
 			"path":    str("The file's path in the repository."),
 			"content": str("The file's whole new content, as text."),
 			"message": str("The commit message."),
-		}),
-		func(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
-			var in struct{ Branch, Path, Content, Message string }
-			_ = json.Unmarshal(raw, &in)
-			path, err := contentPath(in.Path)
-			if err != nil {
-				return nil, err
-			}
-			if path == "" {
-				return nil, errors.New("say which file to write")
-			}
-			if in.Branch == "" || strings.TrimSpace(in.Message) == "" {
-				return nil, errors.New("a branch and a commit message are both needed")
-			}
-			main, err := g.defaultBranch(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if in.Branch == main {
-				return nil, fmt.Errorf("%s is the repository's default branch and cannot be written to: create a branch, write there, and open a pull request", main)
-			}
-			current, sha, err := g.file(ctx, path, in.Branch)
-			if err != nil {
-				return nil, err
-			}
-			if sha != "" && current == in.Content {
-				return map[string]any{"path": in.Path, "branch": in.Branch, "changed": false}, nil // a retry, or nothing to do
-			}
-			body := map[string]string{"message": in.Message, "branch": in.Branch, "content": base64.StdEncoding.EncodeToString([]byte(in.Content))}
-			if sha != "" {
-				body["sha"] = sha
-			}
-			var done struct {
-				Commit struct {
-					SHA string `json:"sha"`
-				} `json:"commit"`
-			}
-			if _, err := g.do(ctx, http.MethodPut, "/contents/"+path, body, &done); err != nil {
-				return nil, err
-			}
-			return map[string]any{"path": in.Path, "branch": in.Branch, "changed": true, "commit": done.Commit.SHA}, nil
-		})
+		}), putFile)
 
 	tool("github.open_pull_request", engine.ToolWrite, "Open a pull request from a branch. If one is already open from that branch, it is returned.",
 		schema([]string{"head", "title"}, map[string]any{
@@ -459,49 +335,219 @@ func RegisterGitHubTools(reg *Registry, eng *engine.Engine, client *http.Client)
 			"base":  str("The branch to merge into. Defaults to the default branch."),
 			"title": str("The pull request's title."),
 			"body":  str("The pull request's description."),
-		}),
-		func(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
-			var in struct{ Head, Base, Title, Body string }
-			_ = json.Unmarshal(raw, &in)
-			if in.Head == "" || strings.TrimSpace(in.Title) == "" {
-				return nil, errors.New("a branch and a title are both needed")
-			}
-			base := in.Base
-			if base == "" {
-				var err error
-				if base, err = g.defaultBranch(ctx); err != nil {
-					return nil, err
-				}
-			}
-			number, link, opened, err := g.openPull(ctx, in.Head, base, in.Title, in.Body)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"number": number, "url": link, "opened": opened}, nil
-		})
+		}), openPullRequest)
 
 	tool("github.comment", engine.ToolWrite, "Add a comment to an issue or a pull request.",
 		schema([]string{"number", "body"}, map[string]any{
 			"number": map[string]any{"type": "integer", "description": "The issue's or pull request's number."},
 			"body":   str("The comment, in Markdown."),
-		}),
-		func(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
-			var in struct {
-				Number int
-				Body   string
-			}
-			_ = json.Unmarshal(raw, &in)
-			if in.Number <= 0 || strings.TrimSpace(in.Body) == "" {
-				return nil, errors.New("a number and the comment's text are both needed")
-			}
-			var done struct {
-				URL string `json:"html_url"`
-			}
-			if _, err := g.do(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/comments", in.Number), map[string]string{"body": in.Body}, &done); err != nil {
-				return nil, err
-			}
-			return map[string]any{"url": done.URL}, nil
-		})
+		}), addComment)
+}
+
+// getFile is the tool "github.get_file".
+func getFile(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
+	var in struct{ Path, Ref string }
+	_ = json.Unmarshal(raw, &in)
+	path, err := contentPath(in.Path)
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return nil, errors.New("say which file to read")
+	}
+	text, sha, err := g.file(ctx, path, in.Ref)
+	if err != nil {
+		return nil, err
+	}
+	if sha == "" {
+		return nil, fmt.Errorf("%s is not in the repository", in.Path)
+	}
+	return map[string]any{"path": in.Path, "content": text}, nil
+}
+
+// listFiles is the tool "github.list_files".
+func listFiles(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
+	var in struct{ Path, Ref string }
+	_ = json.Unmarshal(raw, &in)
+	path, err := contentPath(in.Path)
+	if err != nil {
+		return nil, err
+	}
+	var entries []struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+		Type string `json:"type"`
+		Size int64  `json:"size"`
+	}
+	if _, err := g.do(ctx, http.MethodGet, "/contents/"+path+refQuery(in.Ref), nil, &entries); err != nil {
+		return nil, err
+	}
+	return map[string]any{"entries": entries}, nil
+}
+
+// getPullRequest is the tool "github.get_pull_request".
+func getPullRequest(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
+	var in struct{ Number int }
+	_ = json.Unmarshal(raw, &in)
+	if in.Number <= 0 {
+		return nil, errors.New("say which pull request, by its number")
+	}
+	var pr struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		Body   string `json:"body"`
+		State  string `json:"state"`
+		Draft  bool   `json:"draft"`
+		User   struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Head struct {
+			Ref string `json:"ref"`
+			SHA string `json:"sha"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d", in.Number), nil, &pr); err != nil {
+		return nil, err
+	}
+	var files []struct {
+		Filename  string `json:"filename"`
+		Status    string `json:"status"`
+		Additions int    `json:"additions"`
+		Deletions int    `json:"deletions"`
+		Patch     string `json:"patch"`
+	}
+	if _, err := g.do(ctx, http.MethodGet, fmt.Sprintf("/pulls/%d/files?per_page=%d", in.Number, maxGitHubFiles), nil, &files); err != nil {
+		return nil, err
+	}
+	for i := range files {
+		if len(files[i].Patch) > maxGitHubPatch {
+			files[i].Patch = files[i].Patch[:maxGitHubPatch] + "\n… cut short"
+		}
+	}
+	return map[string]any{
+		"number": pr.Number, "title": pr.Title, "description": pr.Body, "state": pr.State, "draft": pr.Draft,
+		"author": pr.User.Login, "head": pr.Head.Ref, "head_sha": pr.Head.SHA, "base": pr.Base.Ref, "files": files,
+	}, nil
+}
+
+// createBranch is the tool "github.create_branch".
+func createBranch(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
+	var in struct{ Branch, From string }
+	_ = json.Unmarshal(raw, &in)
+	if !githubBranch.MatchString(in.Branch) || strings.Contains(in.Branch, "..") {
+		return nil, errors.New("the branch name must be letters, digits, dots, hyphens, underscores and slashes")
+	}
+	from := in.From
+	if from == "" {
+		var err error
+		if from, err = g.defaultBranch(ctx); err != nil {
+			return nil, err
+		}
+	}
+	var ref struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if _, err := g.do(ctx, http.MethodGet, "/git/ref/heads/"+from, nil, &ref); err != nil {
+		return nil, fmt.Errorf("the branch %s to start from: %w", from, err)
+	}
+	status, err := g.do(ctx, http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/" + in.Branch, "sha": ref.Object.SHA}, nil)
+	if status == http.StatusUnprocessableEntity {
+		// GitHub answers 422 when the reference exists. A retry of this
+		// step must not fail for having succeeded the first time.
+		return map[string]any{"branch": in.Branch, "created": false, "from": from}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"branch": in.Branch, "created": true, "from": from}, nil
+}
+
+// putFile is the tool "github.put_file".
+func putFile(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
+	var in struct{ Branch, Path, Content, Message string }
+	_ = json.Unmarshal(raw, &in)
+	path, err := contentPath(in.Path)
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return nil, errors.New("say which file to write")
+	}
+	if in.Branch == "" || strings.TrimSpace(in.Message) == "" {
+		return nil, errors.New("a branch and a commit message are both needed")
+	}
+	main, err := g.defaultBranch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if in.Branch == main {
+		return nil, fmt.Errorf("%s is the repository's default branch and cannot be written to: create a branch, write there, and open a pull request", main)
+	}
+	current, sha, err := g.file(ctx, path, in.Branch)
+	if err != nil {
+		return nil, err
+	}
+	if sha != "" && current == in.Content {
+		return map[string]any{"path": in.Path, "branch": in.Branch, "changed": false}, nil // a retry, or nothing to do
+	}
+	body := map[string]string{"message": in.Message, "branch": in.Branch, "content": base64.StdEncoding.EncodeToString([]byte(in.Content))}
+	if sha != "" {
+		body["sha"] = sha
+	}
+	var done struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if _, err := g.do(ctx, http.MethodPut, "/contents/"+path, body, &done); err != nil {
+		return nil, err
+	}
+	return map[string]any{"path": in.Path, "branch": in.Branch, "changed": true, "commit": done.Commit.SHA}, nil
+}
+
+// openPullRequest is the tool "github.open_pull_request".
+func openPullRequest(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
+	var in struct{ Head, Base, Title, Body string }
+	_ = json.Unmarshal(raw, &in)
+	if in.Head == "" || strings.TrimSpace(in.Title) == "" {
+		return nil, errors.New("a branch and a title are both needed")
+	}
+	base := in.Base
+	if base == "" {
+		var err error
+		if base, err = g.defaultBranch(ctx); err != nil {
+			return nil, err
+		}
+	}
+	number, link, opened, err := g.openPull(ctx, in.Head, base, in.Title, in.Body)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"number": number, "url": link, "opened": opened}, nil
+}
+
+// addComment is the tool "github.comment".
+func addComment(ctx context.Context, g *github, raw json.RawMessage) (any, error) {
+	var in struct {
+		Number int
+		Body   string
+	}
+	_ = json.Unmarshal(raw, &in)
+	if in.Number <= 0 || strings.TrimSpace(in.Body) == "" {
+		return nil, errors.New("a number and the comment's text are both needed")
+	}
+	var done struct {
+		URL string `json:"html_url"`
+	}
+	if _, err := g.do(ctx, http.MethodPost, fmt.Sprintf("/issues/%d/comments", in.Number), map[string]string{"body": in.Body}, &done); err != nil {
+		return nil, err
+	}
+	return map[string]any{"url": done.URL}, nil
 }
 
 func refQuery(ref string) string {
