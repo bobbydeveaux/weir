@@ -130,7 +130,7 @@ A repository that builds, tests and runs with one command.
     - [x] `runner`: 3 functions split, with a test for the byte limit on what an agent changes (#181)
     - [x] `cmd/weir`: 2 functions split, with new tests of every setting serve refuses and what it says at start-up (#182)
     - [x] `internal`: 2 functions split, with tests that pin what Unpack refuses and what Auth.Check says (#183)
-  - [ ] Stage 5, the longer queries in `.sql` files (#184)
+  - [x] Stage 5, the longer queries in `.sql` files: the 31 queries that span five lines or more, and the usage summary with its two parts, are in `engine/sql/`, loaded with `go:embed`. Each holds the text it had in Go with the indentation taken off, checked when it was moved. sqlfluff checks that each parses as Postgres and has upper-case keywords, and leaves the hand layout alone; five files are left out, with the reason beside each in `.sqlfluffignore`. Shorter queries stay in Go (#184)
   - [ ] Stage 6, lint the whole codebase, and the pulse gate in `make check` (#185)
   - [ ] Stage 7, maintainability and duplication floors (#186)
 

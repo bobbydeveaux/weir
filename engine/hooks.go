@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	_ "embed" // for the queries in sql/
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,16 +109,15 @@ type dueHook struct {
 	Secret     string          `json:"secret"`
 }
 
+//go:embed sql/next_hook.sql
+var nextHookSQL string
+
 // nextHook takes the oldest hook that is due and holds its row, so that
 // nobody else sends it. It returns nil when none is due.
 func nextHook(ctx context.Context, tx pgx.Tx) (*dueHook, error) {
 	h := &dueHook{}
 	var payload string
-	err := tx.QueryRow(ctx, `
-		SELECT o.id, o.attempts, r.workspace_id::text, o.payload::text
-		FROM outbox o JOIN runs r ON r.id = o.run_id
-		WHERE o.kind = 'hook' AND o.delivered_at IS NULL AND o.failed_at IS NULL AND o.next_at <= now()
-		ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 1`).Scan(&h.id, &h.attempts, &h.workspace, &payload)
+	err := tx.QueryRow(ctx, nextHookSQL).Scan(&h.id, &h.attempts, &h.workspace, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

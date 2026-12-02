@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	_ "embed" // for the queries in sql/
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +50,9 @@ type dueSchedule struct {
 	due            time.Time
 }
 
+//go:embed sql/fire_schedule.sql
+var fireScheduleSQL string
+
 // fireSchedule starts a run for one schedule that is due, if there is one,
 // and reports whether there was. Two workers sweeping at once cannot both
 // take the same schedule, and a firing has its own key, so a schedule that is
@@ -60,16 +64,7 @@ func (e *Engine) fireSchedule(ctx context.Context) (bool, error) {
 	found := false
 	err := e.inTx(ctx, func(tx pgx.Tx) error {
 		var s dueSchedule
-		err := tx.QueryRow(ctx, `
-			SELECT s.definition_id::text, s.trigger_index, s.cron, s.next_at, d.workspace_id::text, w.slug, d.namespace, d.name,
-				COALESCE(v.spec->'triggers', '[]'::jsonb)::text
-			FROM schedules s
-			JOIN definitions d ON d.id = s.definition_id
-			JOIN workspaces w ON w.id = d.workspace_id
-			JOIN aliases a ON a.definition_id = d.id AND a.name = 'live'
-			JOIN definition_versions v ON v.id = a.version_id
-			WHERE s.next_at <= now()
-			ORDER BY s.next_at FOR UPDATE OF s SKIP LOCKED LIMIT 1`).
+		err := tx.QueryRow(ctx, fireScheduleSQL).
 			Scan(&s.defID, &s.index, &s.cron, &s.due, &s.workspace, &s.slug, &s.namespace, &s.name, &s.triggers)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil

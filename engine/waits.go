@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	_ "embed" // for the queries in sql/
 	"encoding/json"
 	"errors"
 
@@ -47,6 +48,9 @@ func lockEvents(ctx context.Context, tx pgx.Tx, workspace, eventType string) err
 	return err
 }
 
+//go:embed sql/wait_for_event.sql
+var waitForEventSQL string
+
 // waitForEvent records that an attempt is waiting for an event, then looks
 // back: an event that arrived after the run started and before the step
 // began to wait is taken now. It reports whether one was, in which case the
@@ -66,13 +70,7 @@ func (e *Engine) waitForEvent(ctx context.Context, tx pgx.Tx, run *runRow, step 
 
 	// The newest are read, and tried oldest first. An event this run has
 	// already taken is left out, so a step visited twice waits for a new one.
-	rows, err := tx.Query(ctx, `
-		SELECT ev.id::text, ev.type, ev.source, COALESCE(ev.key, ''), ev.sent_by, ev.data::text
-		FROM inbound_events ev
-		WHERE ev.workspace_id = $1::uuid AND ev.type = $2
-			AND ev.received_at >= (SELECT created_at FROM runs WHERE id = $3::uuid)
-			AND NOT EXISTS (SELECT 1 FROM event_waits w WHERE w.run_id = $3::uuid AND w.event_id = ev.id)
-		ORDER BY ev.received_at DESC LIMIT $4`, run.workspace, st.Event, run.id, lookBack)
+	rows, err := tx.Query(ctx, waitForEventSQL, run.workspace, st.Event, run.id, lookBack)
 	if err != nil {
 		return false, err
 	}

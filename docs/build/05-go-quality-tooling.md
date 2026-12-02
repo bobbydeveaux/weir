@@ -1,6 +1,6 @@
 # Go quality tooling: lint, vulnerability check, complexity gate and SQL lint
 
-Plan, 2 December 2026. **Stages 1 to 3 are built** (#174, #175, #176): the files under "The files to add" are in the repository as written here, and the agent hook is wired in. The correctness and mechanical findings are fixed, and the code is formatted with gofumpt and gci. The later stages are not built. The plan is #171; building it is #172, a stage at a time.
+Plan, 2 December 2026. **Stages 1 to 5 are built** (#174 to #184): the files under "The files to add" are in the repository as written here, and the agent hook is wired in. The correctness and mechanical findings are fixed, the code is formatted with gofumpt and gci, no function is over either complexity limit, and the longer queries are in `engine/sql/`. Stages 6 and 7 are not built. The plan is #171; building it is #172, a stage at a time.
 
 Today CI checks that the Go is `gofmt`-formatted, that `go vet` is happy, and that every test passes against Postgres. Nothing checks naming, doc comments or error handling beyond that, whether a known vulnerability is reachable from the code, how complex a function has grown, or the SQL. Agents write much of Weir, and an agent follows a style guide more reliably when a tool tells it where it has strayed than when a prompt asks it to.
 
@@ -695,6 +695,16 @@ Weir's queries are Go string literals. Moving the longer ones into files makes t
 - **Proof:** the tests that run each query against Postgres stay as they are. A table test pins the sha256 of each query that is assembled from parts, for the arguments the code passes, so a change to a part fails it.
 - **Scope rule unchanged:** every query that reads a tenant's data is still scoped by workspace. Moving the text does not change that, and a reviewer can now read the scoping in one place.
 - **Order:** `views.go` and `files.go` first (the longest and the composed ones), then `engine.go`, `drafts.go`, `events.go` and the rest. `transitions.go` last: it has the most queries but most are one line.
+
+### As built (#184)
+
+Three things came out differently from the plan above, and this is what is true now.
+
+- **How many:** 34 literals, not 54. Counting SQL literals that span five source lines or more gives 34, all in `engine`: 31 whole queries, and the usage summary's three pieces. Four lines or more gives 60. The 34 moved.
+- **Not the same bytes, the same text.** Each file holds its literal with the Go indentation taken off and one newline at the end, so that it reads as SQL. The script that moved them refused any file that differed from its literal once whitespace is collapsed, and any query holding a quoted string that spans a line. Postgres is sent the same statement.
+- **The usage summary is put together by name, not by `+`.** `usage.sql` names its parts as `{{runs}}` and `{{calls}}`, and `usage_runs.part.sql` and `usage_calls.part.sql` are put in when the package starts. The assembled text was checked against the old one the same way. The four queries built round `latest_files.sql` are still built in Go, as before.
+- **sqlfluff on `engine/sql/`** has its own `.sqlfluff` there: it checks that each query parses as Postgres and that keywords are upper case. The layout rules are off, because the queries keep their hand layout. Left out, each with its reason in `.sqlfluffignore`: the three usage files, which do not parse on their own, and two queries that end `FOR UPDATE SKIP LOCKED LIMIT 1`, which Postgres takes and sqlfluff's grammar does not.
+- **Proof:** `engine/sql_test.go` pins the sha256 of the assembled usage summary, its two parts and `latest_files.sql`.
 
 ## What this plan leaves out
 

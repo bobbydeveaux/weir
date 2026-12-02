@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	_ "embed" // for the queries in sql/
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -129,13 +130,12 @@ func (e *Engine) CreateWorkspace(ctx context.Context, slug, name string) error {
 	return nil
 }
 
+//go:embed sql/workspaces.sql
+var workspacesSQL string
+
 // Workspaces lists every workspace.
 func (e *Engine) Workspaces(ctx context.Context) ([]Workspace, error) {
-	rows, err := e.pool.Query(ctx, `
-		SELECT w.slug, w.name, w.created_at,
-			(SELECT count(*) FROM definitions d WHERE d.workspace_id = w.id),
-			(SELECT count(*) FROM runs r WHERE r.workspace_id = w.id)
-		FROM workspaces w ORDER BY w.slug`)
+	rows, err := e.pool.Query(ctx, workspacesSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -202,6 +202,9 @@ func lockTemplate(ctx context.Context, tx pgx.Tx, workspace, key string) (string
 	return id, nil
 }
 
+//go:embed sql/publish_template.sql
+var publishTemplateSQL string
+
 func publishTemplate(ctx context.Context, tx pgx.Tx, workspace, key string, body Template, by string) (int, error) {
 	if body.Effort != "" && !slices.Contains(Efforts, body.Effort) {
 		return 0, fmt.Errorf("template %s: effort %q is not one of %s", key, body.Effort, strings.Join(Efforts, ", "))
@@ -215,11 +218,7 @@ func publishTemplate(ctx context.Context, tx pgx.Tx, workspace, key string, body
 		return 0, err
 	}
 	var version int
-	err = tx.QueryRow(ctx, `
-		INSERT INTO template_versions (template_id, version, body, body_hash, published_by)
-		SELECT $1::uuid, COALESCE(MAX(version), 0) + 1, $2::jsonb, $3, $4
-		FROM template_versions WHERE template_id = $1::uuid
-		RETURNING version`, id, string(raw), hashHex(raw), by).Scan(&version)
+	err = tx.QueryRow(ctx, publishTemplateSQL, id, string(raw), hashHex(raw), by).Scan(&version)
 	return version, err
 }
 
@@ -268,6 +267,9 @@ func (e *Engine) Pool() *pgxpool.Pool { return e.pool }
 // Workspace returns the name of the workspace this engine reads and writes.
 func (e *Engine) Workspace() string { return e.slug }
 
+//go:embed sql/put_connection.sql
+var putConnectionSQL string
+
 // PutConnection creates or updates a named third party: its address, and how
 // Weir signs in to it.
 func (e *Engine) PutConnection(ctx context.Context, name, baseURL string, auth Auth) error {
@@ -278,13 +280,7 @@ func (e *Engine) PutConnection(ctx context.Context, name, baseURL string, auth A
 	if kind == "" {
 		kind = secrets.None
 	}
-	_, err := e.pool.Exec(ctx, `
-		INSERT INTO connections (workspace_id, name, base_url, auth_kind, secret_ref, auth_header, auth_username, auth_app)
-		VALUES ($1::uuid, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''))
-		ON CONFLICT (workspace_id, name) DO UPDATE
-		SET base_url = EXCLUDED.base_url, kind = 'http', tools = '[]'::jsonb, auth_kind = EXCLUDED.auth_kind,
-			secret_ref = EXCLUDED.secret_ref, auth_header = EXCLUDED.auth_header, auth_username = EXCLUDED.auth_username,
-			auth_app = EXCLUDED.auth_app`,
+	_, err := e.pool.Exec(ctx, putConnectionSQL,
 		e.workspace, name, baseURL, kind, auth.Secret, auth.Header, auth.Username, auth.App)
 	return err
 }
@@ -463,6 +459,9 @@ func lockDefinition(ctx context.Context, tx pgx.Tx, workspace, namespace, name s
 	return id, err
 }
 
+//go:embed sql/store.sql
+var storeSQL string
+
 // store writes a checked definition as the next version of its workflow and
 // moves "live" to it. Draft and via are set when the version comes from a
 // draft: the draft's id, and how it was published.
@@ -473,11 +472,7 @@ func (e *Engine) store(ctx context.Context, tx pgx.Tx, def *spec.Definition, sou
 	if err != nil {
 		return 0, err
 	}
-	err = tx.QueryRow(ctx, `
-		INSERT INTO definition_versions (definition_id, version, source, spec, spec_hash, contract_version, published_by, draft_id, published_via)
-		SELECT $1::uuid, COALESCE(MAX(version), 0) + 1, $2, $3::jsonb, $4, $5, $6, NULLIF($7, '')::uuid, NULLIF($8, '')
-		FROM definition_versions WHERE definition_id = $1::uuid
-		RETURNING id::text, version`,
+	err = tx.QueryRow(ctx, storeSQL,
 		defID, string(source), string(specJSON), hashHex(specJSON), def.Weir, by, draft, via).Scan(&versionID, &version)
 	if err != nil {
 		return 0, err
@@ -530,17 +525,15 @@ func (e *Engine) StartRun(ctx context.Context, req StartRequest) (runID string, 
 	return runID, created, err
 }
 
+//go:embed sql/start_run_tx.sql
+var startRunTxSQL string
+
 // startRunTx starts a run of the version the request's alias points at, or
 // finds the run already started under the same idempotency key.
 func (e *Engine) startRunTx(ctx context.Context, tx pgx.Tx, req StartRequest) (runID string, created bool, err error) {
 	var defID, versionID, specJSON string
 	var version int
-	err = tx.QueryRow(ctx, `
-		SELECT d.id::text, v.id::text, v.spec::text, v.version
-		FROM definitions d
-		JOIN aliases a ON a.definition_id = d.id AND a.name = $4
-		JOIN definition_versions v ON v.id = a.version_id
-		WHERE d.workspace_id = $1::uuid AND d.namespace = $2 AND d.name = $3`,
+	err = tx.QueryRow(ctx, startRunTxSQL,
 		e.workspace, req.Namespace, req.Name, req.Alias).Scan(&defID, &versionID, &specJSON, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, fmt.Errorf("definition %s/%s at alias %q: %w", req.Namespace, req.Name, req.Alias, ErrNotFound)

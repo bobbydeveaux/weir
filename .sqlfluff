@@ -1,5 +1,5 @@
-# sqlfluff for Weir's SQL: the migrations, and later the queries in
-# engine/sql/. Postgres, upper-case keywords, and Weir's own layout: columns
+# sqlfluff for Weir's SQL: the migrations, and the queries in engine/sql/
+# (which has settings of its own, for queries kept in their hand layout). Postgres, upper-case keywords, and Weir's own layout: columns
 # in a CREATE TABLE line up, so the space before a type or a constraint is
 # not checked.
 [sqlfluff]

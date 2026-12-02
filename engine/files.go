@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	_ "embed" // for the queries in sql/
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -119,11 +120,9 @@ func (e *Engine) recordFiles(ctx context.Context, tx pgx.Tx, runID, stepID strin
 
 // latestFiles is the files of each step's most recent visit. A step that ran
 // again and wrote nothing has no files, whatever an earlier visit wrote.
-const latestFiles = `
-	SELECT s.step_key AS step, f.path, f.size, f.sha256, f.content_type, f.blob_key, f.created_at, f.deleted
-	FROM run_files f JOIN steps s ON s.id = f.step_id
-	WHERE f.run_id = $1::uuid AND s.compensates IS NULL
-		AND s.visit = (SELECT max(x.visit) FROM steps x WHERE x.run_id = s.run_id AND x.step_key = s.step_key AND x.compensates IS NULL)`
+//
+//go:embed sql/latest_files.sql
+var latestFiles string
 
 // RunFiles lists the files a run's steps produced.
 func (e *Engine) RunFiles(ctx context.Context, runID string) (json.RawMessage, error) {

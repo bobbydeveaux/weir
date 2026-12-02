@@ -1,0 +1,6 @@
+# The queries Weir sends, kept as they were written in Go: laid out by hand,
+# several clauses to a line, tabs for continuation. sqlfluff checks here that
+# each one parses as Postgres and that its keywords are upper case, and
+# leaves the layout alone. The settings above this directory still apply.
+[sqlfluff]
+rules = capitalisation.keywords
