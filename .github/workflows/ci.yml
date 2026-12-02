@@ -73,7 +73,7 @@ jobs:
       - name: sqlfluff (new migrations, and the queries in engine/sql)
         if: ${{ !cancelled() }}
         run: make sqllint
-      - name: pulse (cyclomatic 15, cognitive 20 per function)
+      - name: pulse (complexity per function, and the maintainability and duplication floors)
         if: ${{ !cancelled() }}
         run: make pulse
 
