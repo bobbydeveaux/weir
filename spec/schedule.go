@@ -61,39 +61,59 @@ func ParseSchedule(expr string) (*Schedule, error) {
 func parseField(text string, min, max int) (field, error) {
 	var out field
 	for _, part := range strings.Split(text, ",") {
-		rng, stepText, hasStep := strings.Cut(part, "/")
-		step := 1
-		if hasStep {
-			n, err := strconv.Atoi(stepText)
-			if err != nil || n < 1 {
-				return 0, fmt.Errorf("%q: the step after / must be a whole number above zero", part)
-			}
-			step = n
-		}
-		lo, hi := min, max
-		if rng != "*" {
-			a, b, isRange := strings.Cut(rng, "-")
-			n, err := strconv.Atoi(a)
-			if err != nil {
-				return 0, fmt.Errorf("%q is not a number, a range or *", part)
-			}
-			lo, hi = n, n
-			if isRange {
-				if hi, err = strconv.Atoi(b); err != nil {
-					return 0, fmt.Errorf("%q is not a range", part)
-				}
-			} else if hasStep {
-				hi = max // "5/10" means from 5 onwards, every 10
-			}
-		}
-		if lo < min || hi > max || lo > hi {
-			return 0, fmt.Errorf("%q is outside %d to %d", part, min, max)
+		lo, hi, step, err := parsePart(part, min, max)
+		if err != nil {
+			return 0, err
 		}
 		for n := lo; n <= hi; n += step {
 			out |= 1 << uint(n)
 		}
 	}
 	return out, nil
+}
+
+// parsePart reads one item of a field's list, such as 5, 1-5, */15 or
+// 9-17/2. It returns the first and last values the item allows and the step
+// between them.
+func parsePart(part string, min, max int) (lo, hi, step int, err error) {
+	rng, stepText, hasStep := strings.Cut(part, "/")
+	step = 1
+	if hasStep {
+		n, err := strconv.Atoi(stepText)
+		if err != nil || n < 1 {
+			return 0, 0, 0, fmt.Errorf("%q: the step after / must be a whole number above zero", part)
+		}
+		step = n
+	}
+	lo, hi = min, max
+	if rng != "*" {
+		if lo, hi, err = parseRange(part, rng, hasStep, max); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+	if lo < min || hi > max || lo > hi {
+		return 0, 0, 0, fmt.Errorf("%q is outside %d to %d", part, min, max)
+	}
+	return lo, hi, step, nil
+}
+
+// parseRange reads rng, the part of an item before any step: one number, or
+// two joined by a hyphen. The item as written is part, for the error.
+func parseRange(part, rng string, hasStep bool, max int) (lo, hi int, err error) {
+	a, b, isRange := strings.Cut(rng, "-")
+	n, err := strconv.Atoi(a)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%q is not a number, a range or *", part)
+	}
+	lo, hi = n, n
+	if isRange {
+		if hi, err = strconv.Atoi(b); err != nil {
+			return 0, 0, fmt.Errorf("%q is not a range", part)
+		}
+	} else if hasStep {
+		hi = max // "5/10" means from 5 onwards, every 10
+	}
+	return lo, hi, nil
 }
 
 func (s *Schedule) dayMatches(t time.Time) bool {
