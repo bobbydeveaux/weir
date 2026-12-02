@@ -169,64 +169,83 @@ func RegisterHTTPTools(reg *Registry, eng *engine.Engine, client *http.Client) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second, CheckRedirect: secrets.SameHost}
 	}
-	schema := func(withBody bool) map[string]any {
-		props := map[string]any{
-			"connection": map[string]any{"type": "string", "description": "The name of the connection to call."},
-			"path":       map[string]any{"type": "string", "description": "The path to request, starting with a slash."},
-		}
-		if withBody {
-			props["body"] = map[string]any{"type": "object", "description": "The JSON body to send."}
-		}
-		return map[string]any{"type": "object", "required": []string{"connection", "path"}, "properties": props, "additionalProperties": false}
-	}
-	do := func(method string) Handler {
-		return func(ctx context.Context, c Call) (json.RawMessage, error) {
-			var in struct {
-				Connection string          `json:"connection"`
-				Path       string          `json:"path"`
-				Body       json.RawMessage `json:"body"`
-			}
-			if err := json.Unmarshal(c.Input, &in); err != nil {
-				return nil, fmt.Errorf("arguments: %w", err)
-			}
-			if !strings.HasPrefix(in.Path, "/") || strings.Contains(in.Path, "://") {
-				return nil, errors.New("path must start with a slash and stay on the connection's own address")
-			}
-			to, err := eng.Endpoint(ctx, c.RunID, in.Connection)
-			if err != nil {
-				return nil, err
-			}
-			req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(to.URL, "/")+in.Path, bytes.NewReader(in.Body))
-			if err != nil {
-				return nil, err
-			}
-			// The agent names a connection and never sees its credential.
-			if err := reg.sign(req, to); err != nil {
-				return nil, err
-			}
-			if len(in.Body) > 0 {
-				req.Header.Set("Content-Type", "application/json")
-			}
-			req.Header.Set("Idempotency-Key", c.IdempotencyKey)
-			resp, err := client.Do(req)
-			if err != nil {
-				return nil, err
-			}
-			defer resp.Body.Close()
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-			var body any = string(raw)
-			if json.Valid(raw) {
-				body = json.RawMessage(raw)
-			}
-			return json.Marshal(map[string]any{"status": resp.StatusCode, "body": body})
-		}
-	}
+	h := httpTools{reg: reg, eng: eng, client: client}
 	reg.RegisterTool("http.get", Tool{
-		Class: engine.ToolRead, InputSchema: schema(false), Handler: do(http.MethodGet),
+		Class: engine.ToolRead, InputSchema: httpSchema(false), Handler: h.handler(http.MethodGet),
 		Description: "Fetch a path from a named connection with GET. Returns the status code and the body.",
 	})
 	reg.RegisterTool("http.post", Tool{
-		Class: engine.ToolWrite, InputSchema: schema(true), Handler: do(http.MethodPost),
+		Class: engine.ToolWrite, InputSchema: httpSchema(true), Handler: h.handler(http.MethodPost),
 		Description: "Send a JSON body to a path on a named connection with POST. Returns the status code and the body.",
 	})
+}
+
+// httpSchema is the JSON Schema of the arguments of an HTTP tool.
+func httpSchema(withBody bool) map[string]any {
+	props := map[string]any{
+		"connection": map[string]any{"type": "string", "description": "The name of the connection to call."},
+		"path":       map[string]any{"type": "string", "description": "The path to request, starting with a slash."},
+	}
+	if withBody {
+		props["body"] = map[string]any{"type": "object", "description": "The JSON body to send."}
+	}
+	return map[string]any{"type": "object", "required": []string{"connection", "path"}, "properties": props, "additionalProperties": false}
+}
+
+// httpTools is what the HTTP tools are registered with. Each call uses it to
+// find its connection and to make the request.
+type httpTools struct {
+	reg    *Registry
+	eng    *engine.Engine
+	client *http.Client
+}
+
+// handler returns the tool that makes a request with one method.
+func (h httpTools) handler(method string) Handler {
+	return func(ctx context.Context, c Call) (json.RawMessage, error) {
+		return h.call(ctx, method, c)
+	}
+}
+
+// call makes one request to a named connection and returns its status code
+// and body.
+func (h httpTools) call(ctx context.Context, method string, c Call) (json.RawMessage, error) {
+	var in struct {
+		Connection string          `json:"connection"`
+		Path       string          `json:"path"`
+		Body       json.RawMessage `json:"body"`
+	}
+	if err := json.Unmarshal(c.Input, &in); err != nil {
+		return nil, fmt.Errorf("arguments: %w", err)
+	}
+	if !strings.HasPrefix(in.Path, "/") || strings.Contains(in.Path, "://") {
+		return nil, errors.New("path must start with a slash and stay on the connection's own address")
+	}
+	to, err := h.eng.Endpoint(ctx, c.RunID, in.Connection)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(to.URL, "/")+in.Path, bytes.NewReader(in.Body))
+	if err != nil {
+		return nil, err
+	}
+	// The agent names a connection and never sees its credential.
+	if err := h.reg.sign(req, to); err != nil {
+		return nil, err
+	}
+	if len(in.Body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Idempotency-Key", c.IdempotencyKey)
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	var body any = string(raw)
+	if json.Valid(raw) {
+		body = json.RawMessage(raw)
+	}
+	return json.Marshal(map[string]any{"status": resp.StatusCode, "body": body})
 }

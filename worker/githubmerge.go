@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/bobbydeveaux/weir/engine"
-	"github.com/bobbydeveaux/weir/internal/secrets"
 	"github.com/bobbydeveaux/weir/spec"
 )
 
@@ -92,96 +90,102 @@ func refusal(p *pull, v verdict, in *mergeInput) string {
 // RegisterGitHubMerge adds "github.merge_pull_request" and
 // "github.enable_auto_merge", the two deterministic handlers that merge.
 func RegisterGitHubMerge(reg *Registry, eng *engine.Engine, client *http.Client) {
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second, CheckRedirect: secrets.SameHost}
-	}
+	h := githubHandlers{reg: reg, eng: eng, client: githubClient(client)}
 	reg.RegisterRules("github.merge_pull_request", mergeRules)
 	reg.RegisterRules("github.enable_auto_merge", mergeRules)
+	reg.Register("github.merge_pull_request", h.mergePullRequest)
+	reg.Register("github.enable_auto_merge", h.enableAutoMerge)
+}
 
-	// Merges now, at the commit that was checked, if every check that
-	// counts passed.
-	reg.Register("github.merge_pull_request", func(ctx context.Context, call Call) (json.RawMessage, error) {
-		var in mergeInput
-		if err := json.Unmarshal(call.Input, &in); err != nil {
-			return nil, Permanent(fmt.Errorf("the step's input could not be read: %w", err))
-		}
-		g, err := mergeable(ctx, reg, eng, client, call, &in)
-		if err != nil {
-			return nil, err
-		}
-		p, _, err := g.pullChecks(ctx, in.PullRequest)
-		if err != nil {
-			return nil, err
-		}
-		v := judge(p, in.Count, in.Checks)
-		// What was seen is kept with the step, whatever the answer.
-		out := map[string]any{"merged": false, "head_sha": p.Head, "method": in.Method, "checks": brief(v.Counted)}
-		if reason := refusal(p, v, &in); reason != "" {
-			out["reason"] = reason
-			if p.MergeCommit != "" {
-				out["commit"] = p.MergeCommit
-			}
-			return json.Marshal(out)
-		}
-		var merged struct {
-			SHA    string `json:"sha"`
-			Merged bool   `json:"merged"`
-		}
-		status, err := g.do(ctx, http.MethodPut, fmt.Sprintf("/pulls/%d/merge", in.PullRequest),
-			map[string]string{"merge_method": in.Method, "sha": p.Head}, &merged)
-		switch {
-		case err == nil && merged.Merged:
-			out["merged"], out["commit"] = true, merged.SHA
-		case err == nil:
-			out["reason"] = "GitHub did not merge the pull request"
-		case status == http.StatusForbidden || status == http.StatusMethodNotAllowed ||
-			status == http.StatusConflict || status == http.StatusUnprocessableEntity:
-			// GitHub's own refusal: a rule, a review that is missing, a
-			// branch that moved. It is an answer, not a fault.
-			out["reason"] = err.Error()
-		default:
-			return nil, err
+// mergePullRequest is the handler "github.merge_pull_request". It merges now,
+// at the commit that was checked, if every check that counts passed.
+func (h githubHandlers) mergePullRequest(ctx context.Context, call Call) (json.RawMessage, error) {
+	var in mergeInput
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return nil, Permanent(fmt.Errorf("the step's input could not be read: %w", err))
+	}
+	g, err := mergeable(ctx, h.reg, h.eng, h.client, call, &in)
+	if err != nil {
+		return nil, err
+	}
+	p, _, err := g.pullChecks(ctx, in.PullRequest)
+	if err != nil {
+		return nil, err
+	}
+	v := judge(p, in.Count, in.Checks)
+	// What was seen is kept with the step, whatever the answer.
+	out := map[string]any{"merged": false, "head_sha": p.Head, "method": in.Method, "checks": brief(v.Counted)}
+	if reason := refusal(p, v, &in); reason != "" {
+		out["reason"] = reason
+		if p.MergeCommit != "" {
+			out["commit"] = p.MergeCommit
 		}
 		return json.Marshal(out)
-	})
+	}
+	var merged struct {
+		SHA    string `json:"sha"`
+		Merged bool   `json:"merged"`
+	}
+	status, err := g.do(ctx, http.MethodPut, fmt.Sprintf("/pulls/%d/merge", in.PullRequest),
+		map[string]string{"merge_method": in.Method, "sha": p.Head}, &merged)
+	switch {
+	case err == nil && merged.Merged:
+		out["merged"], out["commit"] = true, merged.SHA
+	case err == nil:
+		out["reason"] = "GitHub did not merge the pull request"
+	case mergeRefused(status):
+		// GitHub's own refusal: a rule, a review that is missing, a
+		// branch that moved. It is an answer, not a fault.
+		out["reason"] = err.Error()
+	default:
+		return nil, err
+	}
+	return json.Marshal(out)
+}
 
-	// Hands the merge to GitHub, which makes it once every rule of the base
-	// branch is met.
-	reg.Register("github.enable_auto_merge", func(ctx context.Context, call Call) (json.RawMessage, error) {
-		var in mergeInput
-		if err := json.Unmarshal(call.Input, &in); err != nil {
-			return nil, Permanent(fmt.Errorf("the step's input could not be read: %w", err))
-		}
-		g, err := mergeable(ctx, reg, eng, client, call, &in)
-		if err != nil {
-			return nil, err
-		}
-		owner, name, _ := strings.Cut(g.repo, "/")
-		var found struct {
-			Repository struct {
-				PullRequest *struct {
-					ID string `json:"id"`
-				} `json:"pullRequest"`
-			} `json:"repository"`
-		}
-		_, problems, err := g.graphql(ctx, `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id}}}`,
-			map[string]any{"owner": owner, "name": name, "number": in.PullRequest}, &found)
-		if err != nil {
-			return nil, err
-		}
-		if len(problems) > 0 || found.Repository.PullRequest == nil {
-			return nil, Permanent(errors.New(strings.TrimSpace(fmt.Sprintf("%s has no pull request %d that can be read. %s",
-				g.repo, in.PullRequest, strings.Join(problems, "; ")))))
-		}
-		_, problems, err = g.graphql(ctx, `mutation($id:ID!,$method:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$method}){clientMutationId}}`,
-			map[string]any{"id": found.Repository.PullRequest.ID, "method": strings.ToUpper(in.Method)}, nil)
-		if err != nil {
-			return nil, err
-		}
-		out := map[string]any{"enabled": len(problems) == 0, "method": in.Method}
-		if len(problems) > 0 {
-			out["reason"] = strings.Join(problems, "; ")
-		}
-		return json.Marshal(out)
-	})
+// mergeRefused reports whether a status is one GitHub answers a merge with
+// when it will not make it.
+func mergeRefused(status int) bool {
+	return status == http.StatusForbidden || status == http.StatusMethodNotAllowed ||
+		status == http.StatusConflict || status == http.StatusUnprocessableEntity
+}
+
+// enableAutoMerge is the handler "github.enable_auto_merge". It hands the
+// merge to GitHub, which makes it once every rule of the base branch is met.
+func (h githubHandlers) enableAutoMerge(ctx context.Context, call Call) (json.RawMessage, error) {
+	var in mergeInput
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return nil, Permanent(fmt.Errorf("the step's input could not be read: %w", err))
+	}
+	g, err := mergeable(ctx, h.reg, h.eng, h.client, call, &in)
+	if err != nil {
+		return nil, err
+	}
+	owner, name, _ := strings.Cut(g.repo, "/")
+	var found struct {
+		Repository struct {
+			PullRequest *struct {
+				ID string `json:"id"`
+			} `json:"pullRequest"`
+		} `json:"repository"`
+	}
+	_, problems, err := g.graphql(ctx, `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id}}}`,
+		map[string]any{"owner": owner, "name": name, "number": in.PullRequest}, &found)
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) > 0 || found.Repository.PullRequest == nil {
+		return nil, Permanent(errors.New(strings.TrimSpace(fmt.Sprintf("%s has no pull request %d that can be read. %s",
+			g.repo, in.PullRequest, strings.Join(problems, "; ")))))
+	}
+	_, problems, err = g.graphql(ctx, `mutation($id:ID!,$method:PullRequestMergeMethod!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$method}){clientMutationId}}`,
+		map[string]any{"id": found.Repository.PullRequest.ID, "method": strings.ToUpper(in.Method)}, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{"enabled": len(problems) == 0, "method": in.Method}
+	if len(problems) > 0 {
+		out["reason"] = strings.Join(problems, "; ")
+	}
+	return json.Marshal(out)
 }

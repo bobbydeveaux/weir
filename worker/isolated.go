@@ -58,30 +58,8 @@ func (w *Worker) isolated(ctx context.Context, work *engine.Work, req runner.Run
 			return runner.RunResult{}, err
 		}
 		defer os.RemoveAll(dir)
-		if req.Workspace != nil {
-			// The directory is prepared here, by trusted code with whatever
-			// credential that takes. The agent's container gets the files
-			// and never the credential.
-			prepared, err := req.Workspace.Prepare(ctx, dir)
-			if err != nil {
-				return runner.RunResult{}, fmt.Errorf("prepare the working directory: %w", err)
-			}
-			job.Archive, job.Ignore, job.Discard = agent.Workspace, prepared.Ignore, req.Workspace.Discard
-		} else {
-			job.Archive = agent.Files
-			for _, f := range req.Files {
-				name, err := runner.CleanPath(f.Name)
-				if err != nil {
-					return runner.RunResult{}, err
-				}
-				target := filepath.Join(dir, filepath.FromSlash(name))
-				if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-					return runner.RunResult{}, err
-				}
-				if err := os.WriteFile(target, f.Data, 0o600); err != nil {
-					return runner.RunResult{}, err
-				}
-			}
+		if err := stage(ctx, req, &job, dir); err != nil {
+			return runner.RunResult{}, err
 		}
 	}
 	raw, err := json.Marshal(job)
@@ -103,6 +81,44 @@ func (w *Worker) isolated(ctx context.Context, work *engine.Work, req runner.Run
 		}
 		return runner.RunResult{}, errors.New("the agent's container ended without sending a result")
 	}
+	return agentResult(sent, req.Writes)
+}
+
+// stage fills dir, the directory an agent starts from, and says in the job
+// what it holds: the step's working directory when it has one, and otherwise
+// the files the step gives its agent.
+func stage(ctx context.Context, req runner.RunRequest, job *agent.Job, dir string) error {
+	if req.Workspace != nil {
+		// The directory is prepared here, by trusted code with whatever
+		// credential that takes. The agent's container gets the files
+		// and never the credential.
+		prepared, err := req.Workspace.Prepare(ctx, dir)
+		if err != nil {
+			return fmt.Errorf("prepare the working directory: %w", err)
+		}
+		job.Archive, job.Ignore, job.Discard = agent.Workspace, prepared.Ignore, req.Workspace.Discard
+		return nil
+	}
+	job.Archive = agent.Files
+	for _, f := range req.Files {
+		name, err := runner.CleanPath(f.Name)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, f.Data, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// agentResult reads the result an agent's container sent. Limit is what the
+// step lets its agent write, or nil when it may write nothing.
+func agentResult(sent []byte, limit *runner.WriteLimit) (runner.RunResult, error) {
 	var result agent.Result
 	if err := json.Unmarshal(sent, &result); err != nil {
 		return runner.RunResult{}, fmt.Errorf("the agent's result could not be read: %w", err)
@@ -122,20 +138,31 @@ func (w *Worker) isolated(ctx context.Context, work *engine.Work, req runner.Run
 		total += int64(len(f.Data))
 		res.Files = append(res.Files, runner.File{Name: name, Data: f.Data, Deleted: f.Deleted})
 	}
-	if limit := req.Writes; limit != nil {
-		if limit.MaxFiles > 0 && len(res.Files) > limit.MaxFiles {
-			return res, fmt.Errorf("the agent sent back more than %d files", limit.MaxFiles)
-		}
-		if limit.MaxBytes > 0 && total > limit.MaxBytes {
-			return res, fmt.Errorf("the agent sent back more than %d MB of files", limit.MaxBytes>>20)
-		}
-	} else if len(res.Files) > 0 {
-		return res, errors.New("the agent sent back files, and its step does not let it write any")
+	if err := withinLimit(len(res.Files), total, limit); err != nil {
+		return res, err
 	}
 	if len(res.Output) == 0 {
 		return res, errors.New("the agent sent back no output")
 	}
 	return res, nil
+}
+
+// withinLimit refuses the files an agent sent back when they are more, or
+// larger, than its step lets it write.
+func withinLimit(files int, size int64, limit *runner.WriteLimit) error {
+	if limit == nil {
+		if files > 0 {
+			return errors.New("the agent sent back files, and its step does not let it write any")
+		}
+		return nil
+	}
+	if limit.MaxFiles > 0 && files > limit.MaxFiles {
+		return fmt.Errorf("the agent sent back more than %d files", limit.MaxFiles)
+	}
+	if limit.MaxBytes > 0 && size > limit.MaxBytes {
+		return fmt.Errorf("the agent sent back more than %d MB of files", limit.MaxBytes>>20)
+	}
+	return nil
 }
 
 // sendJob records an agent's job and, when dir is given, the directory it

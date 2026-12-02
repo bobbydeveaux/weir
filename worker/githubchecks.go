@@ -212,67 +212,123 @@ func (g *github) graphql(ctx context.Context, query string, vars map[string]any,
 	return header, problems, nil
 }
 
+// checkNode is one check run or commit status, as pullChecksQuery returns it.
+type checkNode struct {
+	Type        string `json:"__typename"`
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	Conclusion  string `json:"conclusion"`
+	DetailsURL  string `json:"detailsUrl"`
+	DatabaseID  int64  `json:"databaseId"`
+	Summary     string `json:"summary"`
+	IsRequired  bool   `json:"isRequired"`
+	Context     string `json:"context"`
+	State       string `json:"state"`
+	TargetURL   string `json:"targetUrl"`
+	Description string `json:"description"`
+	CheckSuite  struct {
+		App struct {
+			Slug string `json:"slug"`
+		} `json:"app"`
+	} `json:"checkSuite"`
+}
+
+// check turns what GitHub says of a check run or a commit status into a
+// check. One that has not finished has no conclusion.
+func (n checkNode) check() check {
+	c := check{Name: n.Name, URL: n.DetailsURL, Summary: n.Summary, Required: n.IsRequired}
+	if n.Type == "StatusContext" {
+		c.Name, c.URL, c.Summary = n.Context, n.TargetURL, n.Description
+		if n.State != "PENDING" && n.State != "EXPECTED" {
+			c.Conclusion = strings.ToLower(n.State)
+		}
+	} else if n.Status == "COMPLETED" {
+		c.Conclusion = strings.ToLower(n.Conclusion)
+		if n.CheckSuite.App.Slug == "github-actions" {
+			c.job = n.DatabaseID
+		}
+	}
+	return c
+}
+
+// headCommit is a pull request's head commit, as pullChecksQuery returns it.
+type headCommit struct {
+	CheckSuites struct {
+		Nodes []struct {
+			Status      string `json:"status"`
+			WorkflowRun *struct {
+				DatabaseID int64 `json:"databaseId"`
+			} `json:"workflowRun"`
+			CheckRuns struct {
+				TotalCount int `json:"totalCount"`
+			} `json:"checkRuns"`
+		} `json:"nodes"`
+	} `json:"checkSuites"`
+	Rollup *struct {
+		Contexts struct {
+			Nodes []checkNode `json:"nodes"`
+		} `json:"contexts"`
+	} `json:"statusCheckRollup"`
+}
+
+// openSuites counts the sets of checks on the commit that have started and
+// not finished.
+func (c headCommit) openSuites() int {
+	open := 0
+	for _, s := range c.CheckSuites.Nodes {
+		// A set of checks that an installed App never fills stays queued for
+		// ever, and is not waited for.
+		if s.Status != "COMPLETED" && (s.WorkflowRun != nil || s.CheckRuns.TotalCount > 0) {
+			open++
+		}
+	}
+	return open
+}
+
+// pullNode is a pull request, as pullChecksQuery returns it.
+type pullNode struct {
+	ID               string `json:"id"`
+	State            string `json:"state"`
+	MergeStateStatus string `json:"mergeStateStatus"`
+	BaseRefName      string `json:"baseRefName"`
+	HeadRefOid       string `json:"headRefOid"`
+	MergeCommit      *struct {
+		Oid string `json:"oid"`
+	} `json:"mergeCommit"`
+	BaseRef *struct {
+		RefUpdateRule *struct {
+			Contexts []string `json:"requiredStatusCheckContexts"`
+		} `json:"refUpdateRule"`
+	} `json:"baseRef"`
+	Commits struct {
+		Nodes []struct {
+			Commit headCommit `json:"commit"`
+		} `json:"nodes"`
+	} `json:"commits"`
+}
+
+// pull is the pull request without its checks: its state, its branches and
+// the checks its base branch's protection expects.
+func (pr *pullNode) pull() *pull {
+	p := &pull{ID: pr.ID, State: pr.State, Base: pr.BaseRefName, Head: pr.HeadRefOid, MergeState: strings.ToLower(pr.MergeStateStatus)}
+	if p.MergeState == "" {
+		p.MergeState = "unknown"
+	}
+	if pr.MergeCommit != nil {
+		p.MergeCommit = pr.MergeCommit.Oid
+	}
+	if pr.BaseRef != nil && pr.BaseRef.RefUpdateRule != nil {
+		p.Expected = pr.BaseRef.RefUpdateRule.Contexts
+	}
+	return p
+}
+
 // pullChecks reads a pull request and the checks on its head commit.
 func (g *github) pullChecks(ctx context.Context, number int) (*pull, http.Header, error) {
 	owner, name, _ := strings.Cut(g.repo, "/")
-	type node struct {
-		Type        string `json:"__typename"`
-		Name        string `json:"name"`
-		Status      string `json:"status"`
-		Conclusion  string `json:"conclusion"`
-		DetailsURL  string `json:"detailsUrl"`
-		DatabaseID  int64  `json:"databaseId"`
-		Summary     string `json:"summary"`
-		IsRequired  bool   `json:"isRequired"`
-		Context     string `json:"context"`
-		State       string `json:"state"`
-		TargetURL   string `json:"targetUrl"`
-		Description string `json:"description"`
-		CheckSuite  struct {
-			App struct {
-				Slug string `json:"slug"`
-			} `json:"app"`
-		} `json:"checkSuite"`
-	}
 	var data struct {
 		Repository struct {
-			PullRequest *struct {
-				ID               string `json:"id"`
-				State            string `json:"state"`
-				MergeStateStatus string `json:"mergeStateStatus"`
-				BaseRefName      string `json:"baseRefName"`
-				HeadRefOid       string `json:"headRefOid"`
-				MergeCommit      *struct {
-					Oid string `json:"oid"`
-				} `json:"mergeCommit"`
-				BaseRef *struct {
-					RefUpdateRule *struct {
-						Contexts []string `json:"requiredStatusCheckContexts"`
-					} `json:"refUpdateRule"`
-				} `json:"baseRef"`
-				Commits struct {
-					Nodes []struct {
-						Commit struct {
-							CheckSuites struct {
-								Nodes []struct {
-									Status      string `json:"status"`
-									WorkflowRun *struct {
-										DatabaseID int64 `json:"databaseId"`
-									} `json:"workflowRun"`
-									CheckRuns struct {
-										TotalCount int `json:"totalCount"`
-									} `json:"checkRuns"`
-								} `json:"nodes"`
-							} `json:"checkSuites"`
-							Rollup *struct {
-								Contexts struct {
-									Nodes []node `json:"nodes"`
-								} `json:"contexts"`
-							} `json:"statusCheckRollup"`
-						} `json:"commit"`
-					} `json:"nodes"`
-				} `json:"commits"`
-			} `json:"pullRequest"`
+			PullRequest *pullNode `json:"pullRequest"`
 		} `json:"repository"`
 	}
 	header, problems, err := g.graphql(ctx, pullChecksQuery, map[string]any{"owner": owner, "name": name, "number": number}, &data)
@@ -286,45 +342,18 @@ func (g *github) pullChecks(ctx context.Context, number int) (*pull, http.Header
 	if pr == nil {
 		return nil, header, Permanent(fmt.Errorf("%s has no pull request %d", g.repo, number))
 	}
-	p := &pull{ID: pr.ID, State: pr.State, Base: pr.BaseRefName, Head: pr.HeadRefOid, MergeState: strings.ToLower(pr.MergeStateStatus)}
-	if p.MergeState == "" {
-		p.MergeState = "unknown"
-	}
-	if pr.MergeCommit != nil {
-		p.MergeCommit = pr.MergeCommit.Oid
-	}
-	if pr.BaseRef != nil && pr.BaseRef.RefUpdateRule != nil {
-		p.Expected = pr.BaseRef.RefUpdateRule.Contexts
-	}
+	p := pr.pull()
 	p.Expected = append(p.Expected, g.rulesetChecks(ctx, p.Base)...)
 	if len(pr.Commits.Nodes) == 0 {
 		return p, header, nil
 	}
 	commit := pr.Commits.Nodes[0].Commit
-	for _, s := range commit.CheckSuites.Nodes {
-		// A set of checks that an installed App never fills stays queued for
-		// ever, and is not waited for.
-		if s.Status != "COMPLETED" && (s.WorkflowRun != nil || s.CheckRuns.TotalCount > 0) {
-			p.OpenSuites++
-		}
-	}
+	p.OpenSuites = commit.openSuites()
 	if commit.Rollup == nil {
 		return p, header, nil
 	}
 	for _, n := range commit.Rollup.Contexts.Nodes {
-		c := check{Name: n.Name, URL: n.DetailsURL, Summary: n.Summary, Required: n.IsRequired}
-		if n.Type == "StatusContext" {
-			c.Name, c.URL, c.Summary = n.Context, n.TargetURL, n.Description
-			if n.State != "PENDING" && n.State != "EXPECTED" {
-				c.Conclusion = strings.ToLower(n.State)
-			}
-		} else if n.Status == "COMPLETED" {
-			c.Conclusion = strings.ToLower(n.Conclusion)
-			if n.CheckSuite.App.Slug == "github-actions" {
-				c.job = n.DatabaseID
-			}
-		}
-		p.Checks = append(p.Checks, c)
+		p.Checks = append(p.Checks, n.check())
 	}
 	return p, header, nil
 }
