@@ -152,30 +152,39 @@ func (e *Engine) draftPrompts(ctx context.Context, q querier, def *spec.Definiti
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		named := false
-		for _, s := range def.Steps {
-			ref := s.Prompt
-			if s.Kind == spec.KindDecide {
-				ref = s.Template
-			}
-			key, version, ok := spec.TemplateRef(ref)
-			if !ok || key != p.Key {
-				continue
-			}
-			named = true
-			if version != next {
-				problems = append(problems, fmt.Sprintf("step %s: names %s, and this draft adds the prompt %s, whose next version is %d: write %s@%d",
-					s.ID, ref, p.Key, next, p.Key, next))
-			}
-		}
-		if !named {
-			problems = append(problems, fmt.Sprintf("prompt %s: no step names it, and a draft holds only the prompts its steps use", p.Key))
-		}
+		problems = append(problems, namingProblems(def, p.Key, next)...)
 		p.Version = next
 		own[fmt.Sprintf("%s@%d", p.Key, next)] = true
 		versioned = append(versioned, p)
 	}
 	return versioned, own, problems, nil
+}
+
+// namingProblems says what is wrong with how a definition's steps name a
+// prompt its draft adds: a step that names another version than the one the
+// prompt will get, or no step naming it at all.
+func namingProblems(def *spec.Definition, key string, next int) []string {
+	var problems []string
+	named := false
+	for _, s := range def.Steps {
+		ref := s.Prompt
+		if s.Kind == spec.KindDecide {
+			ref = s.Template
+		}
+		k, version, ok := spec.TemplateRef(ref)
+		if !ok || k != key {
+			continue
+		}
+		named = true
+		if version != next {
+			problems = append(problems, fmt.Sprintf("step %s: names %s, and this draft adds the prompt %s, whose next version is %d: write %s@%d",
+				s.ID, ref, key, next, key, next))
+		}
+	}
+	if !named {
+		problems = append(problems, fmt.Sprintf("prompt %s: no step names it, and a draft holds only the prompts its steps use", key))
+	}
+	return problems
 }
 
 // nextTemplateVersion is the version the next publish of key would make.
@@ -250,56 +259,78 @@ func (e *Engine) SaveDraft(ctx context.Context, in DraftInput, by string) (*Save
 			checked.Problems = append(checked.Problems, fmt.Sprintf("description: at most %d characters, and this is %d", maxDescription, n))
 		}
 		if in.Replaces != "" && def != nil {
-			var namespace, name, state, savedBy string
-			err := error(pgx.ErrNoRows)
-			if uuidText.MatchString(in.Replaces) {
-				err = tx.QueryRow(ctx, `SELECT namespace, name, state, saved_by FROM drafts WHERE id = $1::uuid AND workspace_id = $2::uuid FOR UPDATE`,
-					in.Replaces, e.workspace).Scan(&namespace, &name, &state, &savedBy)
-			}
-			switch {
-			case errors.Is(err, pgx.ErrNoRows):
-				checked.Problems = append(checked.Problems, fmt.Sprintf("replaces: there is no draft %s", in.Replaces))
-			case err != nil:
+			problem, err := e.replacesProblem(ctx, tx, in, def, by)
+			if err != nil {
 				return err
-			case in.Own && savedBy != by:
-				// Replacing a draft closes it, as discarding it does.
-				return fmt.Errorf("%w: draft %s was saved by %s, and your role lets you replace only your own", ErrNotAllowed, in.Replaces, savedBy)
-			case namespace != def.Namespace || name != def.Name:
-				checked.Problems = append(checked.Problems, fmt.Sprintf("replaces: draft %s is of %s/%s, not %s/%s", in.Replaces, namespace, name, def.Namespace, def.Name))
-			case state != DraftOpen:
-				checked.Problems = append(checked.Problems, fmt.Sprintf("replaces: draft %s is %s, and only an open draft can be replaced", in.Replaces, state))
+			}
+			if problem != "" {
+				checked.Problems = append(checked.Problems, problem)
 			}
 		}
 		checked.OK = len(checked.Problems) == 0
 		if !checked.OK {
 			return nil
 		}
-		live, err := liveVersion(ctx, tx, e.workspace, def.Namespace, def.Name)
-		if err != nil {
-			return err
-		}
-		raw, err := json.Marshal(prompts)
-		if err != nil {
-			return err
-		}
-		saved = &SavedDraft{State: DraftOpen, Namespace: def.Namespace, Name: def.Name, BasedOn: live}
-		err = tx.QueryRow(ctx, `
-			INSERT INTO drafts (workspace_id, namespace, name, source, prompts, description, based_on_version, replaces, saved_by)
-			VALUES ($1::uuid, $2, $3, $4, $5::jsonb, $6, NULLIF($7::int, 0), NULLIF($8, '')::uuid, $9)
-			RETURNING id::text`,
-			e.workspace, def.Namespace, def.Name, in.Definition, string(raw), strings.TrimSpace(in.Description), live, in.Replaces, by).Scan(&saved.ID)
-		if err != nil {
-			return err
-		}
-		if in.Replaces != "" {
-			_, err = tx.Exec(ctx, `UPDATE drafts SET state = 'superseded', closed_by = $2, closed_at = now() WHERE id = $1::uuid`, in.Replaces, by)
-		}
+		saved, err = e.storeDraft(ctx, tx, in, def, prompts, by)
 		return err
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	return saved, checked, nil
+}
+
+// replacesProblem holds the draft that a new one says it replaces, and says
+// what is wrong with replacing it, or "" when nothing is. It returns an error
+// when whoever saves may not close that draft.
+func (e *Engine) replacesProblem(ctx context.Context, tx pgx.Tx, in DraftInput, def *spec.Definition, by string) (string, error) {
+	var namespace, name, state, savedBy string
+	err := error(pgx.ErrNoRows)
+	if uuidText.MatchString(in.Replaces) {
+		err = tx.QueryRow(ctx, `SELECT namespace, name, state, saved_by FROM drafts WHERE id = $1::uuid AND workspace_id = $2::uuid FOR UPDATE`,
+			in.Replaces, e.workspace).Scan(&namespace, &name, &state, &savedBy)
+	}
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return fmt.Sprintf("replaces: there is no draft %s", in.Replaces), nil
+	case err != nil:
+		return "", err
+	case in.Own && savedBy != by:
+		// Replacing a draft closes it, as discarding it does.
+		return "", fmt.Errorf("%w: draft %s was saved by %s, and your role lets you replace only your own", ErrNotAllowed, in.Replaces, savedBy)
+	case namespace != def.Namespace || name != def.Name:
+		return fmt.Sprintf("replaces: draft %s is of %s/%s, not %s/%s", in.Replaces, namespace, name, def.Namespace, def.Name), nil
+	case state != DraftOpen:
+		return fmt.Sprintf("replaces: draft %s is %s, and only an open draft can be replaced", in.Replaces, state), nil
+	}
+	return "", nil
+}
+
+// storeDraft writes a checked draft, and closes the draft it replaces.
+func (e *Engine) storeDraft(ctx context.Context, tx pgx.Tx, in DraftInput, def *spec.Definition, prompts []DraftPrompt, by string) (*SavedDraft, error) {
+	live, err := liveVersion(ctx, tx, e.workspace, def.Namespace, def.Name)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(prompts)
+	if err != nil {
+		return nil, err
+	}
+	saved := &SavedDraft{State: DraftOpen, Namespace: def.Namespace, Name: def.Name, BasedOn: live}
+	err = tx.QueryRow(ctx, `
+		INSERT INTO drafts (workspace_id, namespace, name, source, prompts, description, based_on_version, replaces, saved_by)
+		VALUES ($1::uuid, $2, $3, $4, $5::jsonb, $6, NULLIF($7::int, 0), NULLIF($8, '')::uuid, $9)
+		RETURNING id::text`,
+		e.workspace, def.Namespace, def.Name, in.Definition, string(raw), strings.TrimSpace(in.Description), live, in.Replaces, by).Scan(&saved.ID)
+	if err != nil {
+		return nil, err
+	}
+	if in.Replaces != "" {
+		if _, err := tx.Exec(ctx, `UPDATE drafts SET state = 'superseded', closed_by = $2, closed_at = now() WHERE id = $1::uuid`, in.Replaces, by); err != nil {
+			return nil, err
+		}
+	}
+	return saved, nil
 }
 
 // PublishDraft publishes an open draft: its prompts and then its workflow, in
@@ -313,68 +344,12 @@ func (e *Engine) PublishDraft(ctx context.Context, id, by, via string) (*Publish
 	}
 	var out *Published
 	err := e.inTx(ctx, func(tx pgx.Tx) error {
-		var namespace, name, source, promptsJSON, state string
-		var basedOn int
-		err := tx.QueryRow(ctx, `
-			SELECT namespace, name, source, prompts::text, state, COALESCE(based_on_version, 0)
-			FROM drafts WHERE id = $1::uuid AND workspace_id = $2::uuid FOR UPDATE`, id, e.workspace).
-			Scan(&namespace, &name, &source, &promptsJSON, &state, &basedOn)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("draft %s: %w", id, ErrNotFound)
-		}
+		source, promptsJSON, err := e.lockFreshDraft(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if state != DraftOpen {
-			return fmt.Errorf("%w: it is %s", ErrDraftClosed, state)
-		}
-		// The workflow's row is held from here to the end, and each prompt's
-		// below, so that nobody else publishes either between the checks and
-		// the publish. Someone who got there first has finished, and is seen.
-		if _, err := lockDefinition(ctx, tx, e.workspace, namespace, name); err != nil {
+		if err := e.publishDraftPrompts(ctx, tx, promptsJSON, by); err != nil {
 			return err
-		}
-		live, err := liveVersion(ctx, tx, e.workspace, namespace, name)
-		if err != nil {
-			return err
-		}
-		if live != basedOn {
-			if basedOn == 0 {
-				return fmt.Errorf("%w: %s/%s had not been published when it was saved, and its live version is now %d", ErrDraftStale, namespace, name, live)
-			}
-			return fmt.Errorf("%w: it was written against version %d of %s/%s, and the live version is now %d", ErrDraftStale, basedOn, namespace, name, live)
-		}
-		var prompts []DraftPrompt
-		if err := json.Unmarshal([]byte(promptsJSON), &prompts); err != nil {
-			return fmt.Errorf("read the draft's prompts: %w", err)
-		}
-		// Always in the same order, so that two publishes cannot each hold a
-		// prompt the other is waiting for.
-		slices.SortFunc(prompts, func(a, b DraftPrompt) int { return strings.Compare(a.Key, b.Key) })
-		for _, p := range prompts {
-			if _, err := lockTemplate(ctx, tx, e.workspace, p.Key); err != nil {
-				return err
-			}
-			next, err := nextTemplateVersion(ctx, tx, e.workspace, p.Key)
-			if err != nil {
-				return err
-			}
-			stale := func(next int) error {
-				return fmt.Errorf("%w: its workflow names the prompt %s@%d, and %s has been published since, so the next version is now %d",
-					ErrDraftStale, p.Key, p.Version, p.Key, next)
-			}
-			if next != p.Version {
-				return stale(next)
-			}
-			// The version it was stored as is the one the workflow names, or
-			// the workflow would run a prompt nobody reviewed with it.
-			got, err := publishTemplate(ctx, tx, e.workspace, p.Key, p.Template, by)
-			if err != nil {
-				return err
-			}
-			if got != p.Version {
-				return stale(got + 1)
-			}
 		}
 		// Checked again, with the prompts now in place: a connection or a
 		// handler may have gone since the draft was saved.
@@ -394,6 +369,84 @@ func (e *Engine) PublishDraft(ctx context.Context, id, by, via string) (*Publish
 		return nil, err
 	}
 	return out, nil
+}
+
+// lockFreshDraft holds an open draft and its workflow until the transaction
+// ends, and returns the draft's YAML and its prompts as JSON. It refuses a
+// draft that is closed, and one whose workflow has been published since the
+// draft was saved.
+func (e *Engine) lockFreshDraft(ctx context.Context, tx pgx.Tx, id string) (source, promptsJSON string, err error) {
+	var namespace, name, state string
+	var basedOn int
+	err = tx.QueryRow(ctx, `
+		SELECT namespace, name, source, prompts::text, state, COALESCE(based_on_version, 0)
+		FROM drafts WHERE id = $1::uuid AND workspace_id = $2::uuid FOR UPDATE`, id, e.workspace).
+		Scan(&namespace, &name, &source, &promptsJSON, &state, &basedOn)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", fmt.Errorf("draft %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if state != DraftOpen {
+		return "", "", fmt.Errorf("%w: it is %s", ErrDraftClosed, state)
+	}
+	// The workflow's row is held from here to the end, and each prompt's
+	// later, so that nobody else publishes either between the checks and
+	// the publish. Someone who got there first has finished, and is seen.
+	if _, err := lockDefinition(ctx, tx, e.workspace, namespace, name); err != nil {
+		return "", "", err
+	}
+	live, err := liveVersion(ctx, tx, e.workspace, namespace, name)
+	if err != nil {
+		return "", "", err
+	}
+	if live != basedOn {
+		if basedOn == 0 {
+			return "", "", fmt.Errorf("%w: %s/%s had not been published when it was saved, and its live version is now %d", ErrDraftStale, namespace, name, live)
+		}
+		return "", "", fmt.Errorf("%w: it was written against version %d of %s/%s, and the live version is now %d", ErrDraftStale, basedOn, namespace, name, live)
+	}
+	return source, promptsJSON, nil
+}
+
+// publishDraftPrompts publishes a draft's prompts, each as the version the
+// draft's workflow names. It refuses a prompt that someone else has published
+// since the draft was saved.
+func (e *Engine) publishDraftPrompts(ctx context.Context, tx pgx.Tx, promptsJSON, by string) error {
+	var prompts []DraftPrompt
+	if err := json.Unmarshal([]byte(promptsJSON), &prompts); err != nil {
+		return fmt.Errorf("read the draft's prompts: %w", err)
+	}
+	// Always in the same order, so that two publishes cannot each hold a
+	// prompt the other is waiting for.
+	slices.SortFunc(prompts, func(a, b DraftPrompt) int { return strings.Compare(a.Key, b.Key) })
+	for _, p := range prompts {
+		if _, err := lockTemplate(ctx, tx, e.workspace, p.Key); err != nil {
+			return err
+		}
+		next, err := nextTemplateVersion(ctx, tx, e.workspace, p.Key)
+		if err != nil {
+			return err
+		}
+		stale := func(next int) error {
+			return fmt.Errorf("%w: its workflow names the prompt %s@%d, and %s has been published since, so the next version is now %d",
+				ErrDraftStale, p.Key, p.Version, p.Key, next)
+		}
+		if next != p.Version {
+			return stale(next)
+		}
+		// The version it was stored as is the one the workflow names, or
+		// the workflow would run a prompt nobody reviewed with it.
+		got, err := publishTemplate(ctx, tx, e.workspace, p.Key, p.Template, by)
+		if err != nil {
+			return err
+		}
+		if got != p.Version {
+			return stale(got + 1)
+		}
+	}
+	return nil
 }
 
 // DiscardDraft closes an open draft without publishing it. With own set, only

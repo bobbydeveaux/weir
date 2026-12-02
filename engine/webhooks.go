@@ -60,25 +60,33 @@ func (w Webhook) Check() error {
 			return errors.New("a github webhook takes only a secret: GitHub's headers are fixed")
 		}
 	case WebhookHMAC:
-		if !webhookHeader.MatchString(w.Header) {
-			return errors.New(`an hmac webhook needs the name of the header that carries the signature, such as "X-Signature"`)
-		}
-		if (w.EventHeader == "") == (w.Event == "") {
-			return errors.New("an hmac webhook needs either event_header, the header that says what happened, or event, a fixed name")
-		}
-		if w.EventHeader != "" && !webhookHeader.MatchString(w.EventHeader) {
-			return fmt.Errorf("event_header %q is not a header name", w.EventHeader)
-		}
-		if w.Event != "" && !EventName(w.Event) {
-			return fmt.Errorf("event %q must be lower-case words joined by dots, hyphens or underscores", w.Event)
-		}
-		if w.IDHeader != "" && !webhookHeader.MatchString(w.IDHeader) {
-			return fmt.Errorf("id_header %q is not a header name", w.IDHeader)
+		if err := w.checkHMAC(); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("webhook kind %q is not one of github, hmac, none", w.Kind)
 	}
 	return secrets.CheckRef(w.Secret)
+}
+
+// checkHMAC reports whether the headers of an hmac webhook are well formed.
+func (w Webhook) checkHMAC() error {
+	if !webhookHeader.MatchString(w.Header) {
+		return errors.New(`an hmac webhook needs the name of the header that carries the signature, such as "X-Signature"`)
+	}
+	if (w.EventHeader == "") == (w.Event == "") {
+		return errors.New("an hmac webhook needs either event_header, the header that says what happened, or event, a fixed name")
+	}
+	if w.EventHeader != "" && !webhookHeader.MatchString(w.EventHeader) {
+		return fmt.Errorf("event_header %q is not a header name", w.EventHeader)
+	}
+	if w.Event != "" && !EventName(w.Event) {
+		return fmt.Errorf("event %q must be lower-case words joined by dots, hyphens or underscores", w.Event)
+	}
+	if w.IDHeader != "" && !webhookHeader.MatchString(w.IDHeader) {
+		return fmt.Errorf("id_header %q is not a header name", w.IDHeader)
+	}
+	return nil
 }
 
 // SetWebhook says how a third party signs what it sends through an existing

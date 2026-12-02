@@ -381,32 +381,10 @@ func (e *Engine) validateOptions() spec.ValidateOptions {
 // itself, which are not yet published.
 func (e *Engine) references(ctx context.Context, q querier, def *spec.Definition, own map[string]bool) []error {
 	var errs []error
-	template := func(step, ref string) {
-		if own[ref] {
-			return
-		}
-		// A reference that is not pinned is already reported by the definition's own rules.
-		if _, _, ok := spec.TemplateRef(ref); !ok {
-			return
-		}
-		if _, err := e.loadTemplate(ctx, q, e.workspace, ref); err != nil {
-			errs = append(errs, fmt.Errorf("step %s: %w", step, err))
-		}
-	}
-	for _, s := range def.Steps {
-		switch s.Kind {
-		case spec.KindDecide:
-			template(s.ID, s.Template)
-		case spec.KindAI:
-			template(s.ID, s.Prompt)
-		case spec.KindExternal:
-			// A step that only waits for an event names no connection.
-			if s.Connection == "" {
-				continue
-			}
-			if _, err := e.endpoint(ctx, q, e.workspace, s.Connection); err != nil {
-				errs = append(errs, fmt.Errorf("step %s: %w", s.ID, err))
-			}
+	for i := range def.Steps {
+		s := &def.Steps[i]
+		if err := e.stepReference(ctx, q, s, own); err != nil {
+			errs = append(errs, fmt.Errorf("step %s: %w", s.ID, err))
 		}
 	}
 	for i, h := range def.Hooks {
@@ -414,22 +392,63 @@ func (e *Engine) references(ctx context.Context, q querier, def *spec.Definition
 			errs = append(errs, fmt.Errorf("hooks[%d]: %w", i, err))
 		}
 	}
-	for _, s := range def.Steps {
-		for _, f := range s.Files {
-			if f.Step != "" {
-				continue // files an earlier step produced, not fetched from anywhere
-			}
-			if _, err := e.endpoint(ctx, q, e.workspace, f.Connection); err != nil {
-				errs = append(errs, fmt.Errorf("step %s: files: %w", s.ID, err))
-			}
-		}
-		if s.Output != nil && len(s.Output.Schema) > 0 {
-			if _, err := compileSchema(s.Output.Schema); err != nil {
-				errs = append(errs, fmt.Errorf("step %s: output schema: %w", s.ID, err))
-			}
-		}
+	for i := range def.Steps {
+		errs = append(errs, e.fileAndSchemaErrors(ctx, q, &def.Steps[i])...)
 	}
 	return append(errs, e.toolErrors(ctx, def)...)
+}
+
+// stepReference reports what is wrong with the template or the connection a
+// step names, if anything is.
+func (e *Engine) stepReference(ctx context.Context, q querier, s *spec.Step, own map[string]bool) error {
+	switch s.Kind {
+	case spec.KindDecide:
+		return e.templateReference(ctx, q, s.Template, own)
+	case spec.KindAI:
+		return e.templateReference(ctx, q, s.Prompt, own)
+	case spec.KindExternal:
+		// A step that only waits for an event names no connection.
+		if s.Connection == "" {
+			return nil
+		}
+		_, err := e.endpoint(ctx, q, e.workspace, s.Connection)
+		return err
+	}
+	return nil
+}
+
+// templateReference reports a pinned template reference that does not
+// resolve. One the draft supplies itself is not looked for.
+func (e *Engine) templateReference(ctx context.Context, q querier, ref string, own map[string]bool) error {
+	if own[ref] {
+		return nil
+	}
+	// A reference that is not pinned is already reported by the definition's own rules.
+	if _, _, ok := spec.TemplateRef(ref); !ok {
+		return nil
+	}
+	_, err := e.loadTemplate(ctx, q, e.workspace, ref)
+	return err
+}
+
+// fileAndSchemaErrors finds the connections a step fetches files from that do
+// not exist, and an output schema that does not compile.
+func (e *Engine) fileAndSchemaErrors(ctx context.Context, q querier, s *spec.Step) []error {
+	var errs []error
+	for _, f := range s.Files {
+		if f.Step != "" {
+			continue // files an earlier step produced, not fetched from anywhere
+		}
+		if _, err := e.endpoint(ctx, q, e.workspace, f.Connection); err != nil {
+			errs = append(errs, fmt.Errorf("step %s: files: %w", s.ID, err))
+		}
+	}
+	if s.Output != nil && len(s.Output.Schema) > 0 {
+		if _, err := compileSchema(s.Output.Schema); err != nil {
+			errs = append(errs, fmt.Errorf("step %s: output schema: %w", s.ID, err))
+		}
+	}
+	return errs
 }
 
 // lockDefinition makes sure a workflow's row exists and holds it until the
@@ -504,65 +523,82 @@ func (e *Engine) StartRun(ctx context.Context, req StartRequest) (runID string, 
 		req.Input = json.RawMessage(`{}`)
 	}
 	err = e.inTx(ctx, func(tx pgx.Tx) error {
-		var defID, versionID, specJSON string
-		var version int
-		err := tx.QueryRow(ctx, `
-			SELECT d.id::text, v.id::text, v.spec::text, v.version
-			FROM definitions d
-			JOIN aliases a ON a.definition_id = d.id AND a.name = $4
-			JOIN definition_versions v ON v.id = a.version_id
-			WHERE d.workspace_id = $1::uuid AND d.namespace = $2 AND d.name = $3`,
-			e.workspace, req.Namespace, req.Name, req.Alias).Scan(&defID, &versionID, &specJSON, &version)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("definition %s/%s at alias %q: %w", req.Namespace, req.Name, req.Alias, ErrNotFound)
-		}
-		if err != nil {
-			return err
-		}
-		if req.IdempotencyKey != "" {
-			err := tx.QueryRow(ctx, `SELECT id::text FROM runs WHERE definition_id = $1::uuid AND idempotency_key = $2`,
-				defID, req.IdempotencyKey).Scan(&runID)
-			if err == nil {
-				return nil // already started
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-		}
-		var def spec.Definition
-		if err := json.Unmarshal([]byte(specJSON), &def); err != nil {
-			return fmt.Errorf("read stored definition: %w", err)
-		}
-		def.Version = version
-		if def.Input != nil {
-			if err := validateJSON(def.Input.Schema, req.Input); err != nil {
-				return fmt.Errorf("run input: %w", err)
-			}
-		}
-		var budget *float64
-		if def.Budget != nil && def.Budget.USD > 0 {
-			budget = &def.Budget.USD
-		}
-		err = tx.QueryRow(ctx, `
-			INSERT INTO runs (workspace_id, definition_id, definition_version_id, status, input, requester, idempotency_key, budget_usd)
-			VALUES ($1::uuid, $2::uuid, $3::uuid, 'running', $4::jsonb, $5, NULLIF($6, ''), $7::numeric)
-			RETURNING id::text`,
-			e.workspace, defID, versionID, string(req.Input), req.Requester, req.IdempotencyKey, budget).Scan(&runID)
-		if err != nil {
-			return err
-		}
-		created = true
-		run := &runRow{id: runID, workspace: e.workspace, status: "running", input: string(req.Input), requester: req.Requester, budget: budget, def: &def}
-		if err := e.event(ctx, tx, run, nil, nil, "run.started", req.Requester, map[string]any{"version": def.Version}); err != nil {
-			return err
-		}
-		scope, err := e.scope(ctx, tx, run)
-		if err != nil {
-			return err
-		}
-		return e.createStep(ctx, tx, run, &def.Steps[0], scope)
+		var err error
+		runID, created, err = e.startRunTx(ctx, tx, req)
+		return err
 	})
 	return runID, created, err
+}
+
+// startRunTx starts a run of the version the request's alias points at, or
+// finds the run already started under the same idempotency key.
+func (e *Engine) startRunTx(ctx context.Context, tx pgx.Tx, req StartRequest) (runID string, created bool, err error) {
+	var defID, versionID, specJSON string
+	var version int
+	err = tx.QueryRow(ctx, `
+		SELECT d.id::text, v.id::text, v.spec::text, v.version
+		FROM definitions d
+		JOIN aliases a ON a.definition_id = d.id AND a.name = $4
+		JOIN definition_versions v ON v.id = a.version_id
+		WHERE d.workspace_id = $1::uuid AND d.namespace = $2 AND d.name = $3`,
+		e.workspace, req.Namespace, req.Name, req.Alias).Scan(&defID, &versionID, &specJSON, &version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, fmt.Errorf("definition %s/%s at alias %q: %w", req.Namespace, req.Name, req.Alias, ErrNotFound)
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if req.IdempotencyKey != "" {
+		err := tx.QueryRow(ctx, `SELECT id::text FROM runs WHERE definition_id = $1::uuid AND idempotency_key = $2`,
+			defID, req.IdempotencyKey).Scan(&runID)
+		if err == nil {
+			return runID, false, nil // already started
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return runID, false, err
+		}
+	}
+	def, err := storedDefinition(specJSON, version, req.Input)
+	if err != nil {
+		return runID, false, err
+	}
+	var budget *float64
+	if def.Budget != nil && def.Budget.USD > 0 {
+		budget = &def.Budget.USD
+	}
+	err = tx.QueryRow(ctx, `
+		INSERT INTO runs (workspace_id, definition_id, definition_version_id, status, input, requester, idempotency_key, budget_usd)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'running', $4::jsonb, $5, NULLIF($6, ''), $7::numeric)
+		RETURNING id::text`,
+		e.workspace, defID, versionID, string(req.Input), req.Requester, req.IdempotencyKey, budget).Scan(&runID)
+	if err != nil {
+		return runID, false, err
+	}
+	run := &runRow{id: runID, workspace: e.workspace, status: "running", input: string(req.Input), requester: req.Requester, budget: budget, def: def}
+	if err := e.event(ctx, tx, run, nil, nil, "run.started", req.Requester, map[string]any{"version": def.Version}); err != nil {
+		return runID, true, err
+	}
+	scope, err := e.scope(ctx, tx, run)
+	if err != nil {
+		return runID, true, err
+	}
+	return runID, true, e.createStep(ctx, tx, run, &def.Steps[0], scope)
+}
+
+// storedDefinition reads a published version's definition and checks a run's
+// input against the schema it declares.
+func storedDefinition(specJSON string, version int, input json.RawMessage) (*spec.Definition, error) {
+	var def spec.Definition
+	if err := json.Unmarshal([]byte(specJSON), &def); err != nil {
+		return nil, fmt.Errorf("read stored definition: %w", err)
+	}
+	def.Version = version
+	if def.Input != nil {
+		if err := validateJSON(def.Input.Schema, input); err != nil {
+			return nil, fmt.Errorf("run input: %w", err)
+		}
+	}
+	return &def, nil
 }
 
 // --- reading a run -------------------------------------------------------------------

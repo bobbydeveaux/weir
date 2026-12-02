@@ -306,93 +306,123 @@ type Work struct {
 func (e *Engine) Claim(ctx context.Context, kinds []string, workerID string, lease time.Duration) (*Work, error) {
 	var work *Work
 	err := e.inTx(ctx, func(tx pgx.Tx) error {
-		var stepID string
-		err := tx.QueryRow(ctx, `
-			SELECT id::text FROM steps
-			WHERE status = 'runnable' AND not_before <= now() AND kind = ANY($1)
-			ORDER BY not_before FOR UPDATE SKIP LOCKED LIMIT 1`, kinds).Scan(&stepID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
+		w, err := e.claimTx(ctx, tx, kinds, workerID, lease)
 		if err != nil {
-			return err
-		}
-		step, err := e.loadStep(ctx, tx, stepID)
-		if err != nil {
-			return err
-		}
-		run, err := e.loadRun(ctx, tx, step.runID)
-		if err != nil {
-			return err
-		}
-		if run.budget != nil && run.spent >= *run.budget {
-			return e.stepFailed(ctx, tx, run, step, failure("budget_exceeded", "the run's budget is spent"))
-		}
-
-		st, err := stepSpec(run, step)
-		if err != nil {
-			return e.failRun(ctx, tx, run, failure("definition_invalid", err.Error()))
-		}
-		w := &Work{
-			RunID: run.id, StepID: step.id, Attempt: step.attemptsMade + 1, Step: *st,
-			Input: json.RawMessage(step.input), Requester: run.requester, IdempotencyKey: step.id, StepSpentUSD: step.spent,
-		}
-		if run.budget != nil {
-			left := *run.budget - run.spent
-			w.RunLeftUSD = &left
-		}
-		switch st.Kind {
-		case spec.KindDecide:
-			w.Template, err = e.loadTemplate(ctx, tx, run.workspace, st.Template)
-		case spec.KindAI:
-			w.Template, err = e.loadTemplate(ctx, tx, run.workspace, st.Prompt)
-		case spec.KindExternal:
-			// A step that only waits for an event calls nobody.
-			if st.Connection != "" {
-				w.Connection, err = e.endpoint(ctx, tx, run.workspace, st.Connection)
-			}
-		}
-		if err != nil {
-			return e.stepFailed(ctx, tx, run, step, failure("reference_missing", err.Error()))
-		}
-
-		// The same attempts Defer counts its timeout from: those since the
-		// last one that ended in failure.
-		var waited float64
-		if err := tx.QueryRow(ctx, `
-			SELECT COUNT(*), COALESCE(EXTRACT(EPOCH FROM now() - MIN(started_at)), 0)::float8 FROM attempts
-			WHERE step_id = $1::uuid AND status = 'deferred' AND number > COALESCE((
-				SELECT MAX(number) FROM attempts WHERE step_id = $1::uuid AND status NOT IN ('running', 'deferred')), 0)`,
-			step.id).Scan(&w.Deferred, &waited); err != nil {
-			return err
-		}
-		w.Waited = time.Duration(waited * float64(time.Second))
-
-		token, hash, err := newToken()
-		if err != nil {
-			return err
-		}
-		w.Token = token
-		if _, err := tx.Exec(ctx, `UPDATE steps SET status = 'running', attempts_made = $2 WHERE id = $1::uuid`,
-			step.id, w.Attempt); err != nil {
-			return err
-		}
-		err = tx.QueryRow(ctx, `
-			INSERT INTO attempts (step_id, number, status, token_hash, worker_id, lease_until)
-			SELECT $1::uuid, COALESCE(MAX(number), 0) + 1, 'running', $2, $3, now() + make_interval(secs => $4::float8)
-			FROM attempts WHERE step_id = $1::uuid
-			RETURNING id::text`, step.id, hash, workerID, lease.Seconds()).Scan(&w.AttemptID)
-		if err != nil {
-			return err
-		}
-		if err := e.event(ctx, tx, run, &step.id, &w.AttemptID, "attempt.started", workerID,
-			map[string]any{"attempt": w.Attempt}); err != nil {
 			return err
 		}
 		work = w
 		return nil
 	})
 	return work, err
+}
+
+// claimTx takes the next runnable step and starts an attempt on it. It returns
+// nil when there is no step to take, and when the step it took could not be
+// started and has been failed instead.
+func (e *Engine) claimTx(ctx context.Context, tx pgx.Tx, kinds []string, workerID string, lease time.Duration) (*Work, error) {
+	var stepID string
+	err := tx.QueryRow(ctx, `
+		SELECT id::text FROM steps
+		WHERE status = 'runnable' AND not_before <= now() AND kind = ANY($1)
+		ORDER BY not_before FOR UPDATE SKIP LOCKED LIMIT 1`, kinds).Scan(&stepID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	step, err := e.loadStep(ctx, tx, stepID)
+	if err != nil {
+		return nil, err
+	}
+	run, err := e.loadRun(ctx, tx, step.runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.budget != nil && run.spent >= *run.budget {
+		return nil, e.stepFailed(ctx, tx, run, step, failure("budget_exceeded", "the run's budget is spent"))
+	}
+
+	st, err := stepSpec(run, step)
+	if err != nil {
+		return nil, e.failRun(ctx, tx, run, failure("definition_invalid", err.Error()))
+	}
+	w := &Work{
+		RunID: run.id, StepID: step.id, Attempt: step.attemptsMade + 1, Step: *st,
+		Input: json.RawMessage(step.input), Requester: run.requester, IdempotencyKey: step.id, StepSpentUSD: step.spent,
+	}
+	if run.budget != nil {
+		left := *run.budget - run.spent
+		w.RunLeftUSD = &left
+	}
+	if err := e.loadReferences(ctx, tx, run.workspace, st, w); err != nil {
+		return nil, e.stepFailed(ctx, tx, run, step, failure("reference_missing", err.Error()))
+	}
+	if err := countDeferrals(ctx, tx, step.id, w); err != nil {
+		return nil, err
+	}
+	if err := e.startAttempt(ctx, tx, run, step, w, workerID, lease); err != nil {
+		return nil, err
+	}
+	return w, nil
+}
+
+// loadReferences gives the work what its step names: the template of a model
+// step, or the connection of an external one.
+func (e *Engine) loadReferences(ctx context.Context, tx pgx.Tx, workspace string, st *spec.Step, w *Work) error {
+	var err error
+	switch st.Kind {
+	case spec.KindDecide:
+		w.Template, err = e.loadTemplate(ctx, tx, workspace, st.Template)
+	case spec.KindAI:
+		w.Template, err = e.loadTemplate(ctx, tx, workspace, st.Prompt)
+	case spec.KindExternal:
+		// A step that only waits for an event calls nobody.
+		if st.Connection != "" {
+			w.Connection, err = e.endpoint(ctx, tx, workspace, st.Connection)
+		}
+	}
+	return err
+}
+
+// countDeferrals sets how many times the step has been deferred and how long
+// it has waited. They are the same attempts Defer counts its timeout from:
+// those since the last one that ended in failure.
+func countDeferrals(ctx context.Context, tx pgx.Tx, stepID string, w *Work) error {
+	var waited float64
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(EXTRACT(EPOCH FROM now() - MIN(started_at)), 0)::float8 FROM attempts
+		WHERE step_id = $1::uuid AND status = 'deferred' AND number > COALESCE((
+			SELECT MAX(number) FROM attempts WHERE step_id = $1::uuid AND status NOT IN ('running', 'deferred')), 0)`,
+		stepID).Scan(&w.Deferred, &waited); err != nil {
+		return err
+	}
+	w.Waited = time.Duration(waited * float64(time.Second))
+	return nil
+}
+
+// startAttempt marks the step as running under a new token and records the
+// attempt. The token goes to the worker and is stored only as a hash.
+func (e *Engine) startAttempt(ctx context.Context, tx pgx.Tx, run *runRow, step *stepRow, w *Work, workerID string, lease time.Duration) error {
+	token, hash, err := newToken()
+	if err != nil {
+		return err
+	}
+	w.Token = token
+	if _, err := tx.Exec(ctx, `UPDATE steps SET status = 'running', attempts_made = $2 WHERE id = $1::uuid`,
+		step.id, w.Attempt); err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, `
+		INSERT INTO attempts (step_id, number, status, token_hash, worker_id, lease_until)
+		SELECT $1::uuid, COALESCE(MAX(number), 0) + 1, 'running', $2, $3, now() + make_interval(secs => $4::float8)
+		FROM attempts WHERE step_id = $1::uuid
+		RETURNING id::text`, step.id, hash, workerID, lease.Seconds()).Scan(&w.AttemptID)
+	if err != nil {
+		return err
+	}
+	return e.event(ctx, tx, run, &step.id, &w.AttemptID, "attempt.started", workerID,
+		map[string]any{"attempt": w.Attempt})
 }
 
 // stepSpec finds the definition of a step row. A compensation step gets a
@@ -472,6 +502,8 @@ func (e *Engine) Complete(ctx context.Context, token string, res Result) error {
 	})
 }
 
+// completeTx closes an attempt as successful and moves its run on. A result
+// the step's definition does not allow fails the attempt instead.
 func (e *Engine) completeTx(ctx context.Context, tx pgx.Tx, att *attemptRow, res Result) error {
 	step, err := e.loadStep(ctx, tx, att.stepID)
 	if err != nil {
@@ -496,18 +528,53 @@ func (e *Engine) completeTx(ctx context.Context, tx pgx.Tx, att *attemptRow, res
 		cost += c.CostUSD
 	}
 
-	// The engine checks the output itself, whatever the worker or model claims.
+	if f, bad := invalidResult(st, res, cost); bad {
+		return e.failTx(ctx, tx, att, run, step, st, f, "failed", res.Calls)
+	}
+	if err := e.recordSuccess(ctx, tx, att, run, step, res, cost); err != nil {
+		return err
+	}
+
+	if step.compensates != nil {
+		if _, err := tx.Exec(ctx, `UPDATE steps SET status = 'compensated' WHERE id = $1::uuid`, *step.compensates); err != nil {
+			return err
+		}
+		return e.compensateNext(ctx, tx, run)
+	}
+	if run.budget != nil && run.spent > *run.budget {
+		return e.blockRun(ctx, tx, run, failure("budget_exceeded",
+			fmt.Sprintf("spent $%.2f of a $%.2f budget", run.spent, *run.budget)))
+	}
+
+	scope, err := e.scope(ctx, tx, run)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(res.Output, &scope.Output); err != nil {
+		return err
+	}
+	scope.Label, scope.Outcome = res.Label, res.Outcome
+	return e.advance(ctx, tx, run, st, scope)
+}
+
+// invalidResult reports why a result is not one its step allows, if it is
+// not. The engine checks the output itself, whatever the worker or model
+// claims.
+func invalidResult(st *spec.Step, res Result, cost float64) (Failure, bool) {
 	if st.Output != nil && len(st.Output.Schema) > 0 {
 		if err := validateJSON(st.Output.Schema, res.Output); err != nil {
-			f := Failure{Type: "output_invalid", Message: err.Error(), Retryable: true, Actor: res.Actor, CostUSD: cost}
-			return e.failTx(ctx, tx, att, run, step, st, f, "failed", res.Calls)
+			return Failure{Type: "output_invalid", Message: err.Error(), Retryable: true, Actor: res.Actor, CostUSD: cost}, true
 		}
 	}
 	if st.Kind == spec.KindDecide && !slices.Contains(st.Labels, res.Label) {
-		f := Failure{Type: "label_invalid", Message: fmt.Sprintf("%q is not one of the step's labels", res.Label), Actor: res.Actor, CostUSD: cost}
-		return e.failTx(ctx, tx, att, run, step, st, f, "failed", res.Calls)
+		return Failure{Type: "label_invalid", Message: fmt.Sprintf("%q is not one of the step's labels", res.Label), Actor: res.Actor, CostUSD: cost}, true
 	}
+	return Failure{}, false
+}
 
+// recordSuccess writes down that an attempt succeeded: the attempt, its model
+// calls and timers, the step's output, what it cost, its files and the event.
+func (e *Engine) recordSuccess(ctx context.Context, tx pgx.Tx, att *attemptRow, run *runRow, step *stepRow, res Result, cost float64) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE attempts SET status = 'succeeded', finished_at = now(), actor = $2, cost_usd = $3::numeric, lease_until = NULL
 		WHERE id = $1::uuid`, att.id, res.Actor, cost); err != nil {
@@ -532,6 +599,12 @@ func (e *Engine) completeTx(ctx context.Context, tx pgx.Tx, att *attemptRow, res
 	if err := e.recordFiles(ctx, tx, run.id, step.id, res.Files); err != nil {
 		return err
 	}
+	return e.event(ctx, tx, run, &step.id, &att.id, "step.succeeded", res.Actor, succeededData(att, res, cost))
+}
+
+// succeededData is what a step.succeeded event says about the attempt. It
+// leaves out whatever the attempt did not have.
+func succeededData(att *attemptRow, res Result, cost float64) map[string]any {
 	data := map[string]any{"attempt": att.number}
 	if len(res.Files) > 0 {
 		data["files"] = len(res.Files)
@@ -545,30 +618,7 @@ func (e *Engine) completeTx(ctx context.Context, tx pgx.Tx, att *attemptRow, res
 	if cost > 0 {
 		data["cost_usd"] = cost
 	}
-	if err := e.event(ctx, tx, run, &step.id, &att.id, "step.succeeded", res.Actor, data); err != nil {
-		return err
-	}
-
-	if step.compensates != nil {
-		if _, err := tx.Exec(ctx, `UPDATE steps SET status = 'compensated' WHERE id = $1::uuid`, *step.compensates); err != nil {
-			return err
-		}
-		return e.compensateNext(ctx, tx, run)
-	}
-	if run.budget != nil && run.spent > *run.budget {
-		return e.blockRun(ctx, tx, run, failure("budget_exceeded",
-			fmt.Sprintf("spent $%.2f of a $%.2f budget", run.spent, *run.budget)))
-	}
-
-	scope, err := e.scope(ctx, tx, run)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(res.Output, &scope.Output); err != nil {
-		return err
-	}
-	scope.Label, scope.Outcome = res.Label, res.Outcome
-	return e.advance(ctx, tx, run, st, scope)
+	return data
 }
 
 func (e *Engine) recordCalls(ctx context.Context, tx pgx.Tx, attemptID string, calls []AICall) error {
@@ -618,6 +668,32 @@ func (e *Engine) failTx(ctx context.Context, tx pgx.Tx, att *attemptRow, run *ru
 	if f.Actor == "" {
 		f.Actor = "worker"
 	}
+	if err := e.closeAttempt(ctx, tx, att, run, step, f, attemptStatus, calls); err != nil {
+		return err
+	}
+
+	// A worker that vanished is not the step's fault: run it again without
+	// using up a retry, a limited number of times.
+	if attemptStatus == "abandoned" {
+		var abandoned int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM attempts WHERE step_id = $1::uuid AND status = 'abandoned'`, step.id).Scan(&abandoned); err != nil {
+			return err
+		}
+		if abandoned <= e.MaxAbandoned {
+			return e.requeue(ctx, tx, run, step, 0, true, "step.requeued")
+		}
+		f = failure("worker_lost", fmt.Sprintf("the worker disappeared %d times", abandoned))
+	} else if f.Retryable && step.attemptsMade < step.maxAttempts {
+		return e.requeue(ctx, tx, run, step, e.backoff(st)<<(step.attemptsMade-1), false, "step.retrying")
+	}
+	return e.stepFailed(ctx, tx, run, step, f)
+}
+
+// closeAttempt writes down that an attempt ended without success: its status
+// and error, the model calls it made, what it cost, and the event.
+func (e *Engine) closeAttempt(ctx context.Context, tx pgx.Tx, att *attemptRow, run *runRow, step *stepRow,
+	f Failure, attemptStatus string, calls []AICall,
+) error {
 	raw, _ := json.Marshal(f)
 	if _, err := tx.Exec(ctx, `
 		UPDATE attempts SET status = $2, finished_at = now(), actor = $3, error = $4::jsonb, cost_usd = $5::numeric, lease_until = NULL
@@ -642,31 +718,18 @@ func (e *Engine) failTx(ctx context.Context, tx pgx.Tx, att *attemptRow, run *ru
 			return err
 		}
 	}
-	if err := e.event(ctx, tx, run, &step.id, &att.id, "attempt."+attemptStatus, f.Actor, f); err != nil {
-		return err
-	}
+	return e.event(ctx, tx, run, &step.id, &att.id, "attempt."+attemptStatus, f.Actor, f)
+}
 
-	// A worker that vanished is not the step's fault: run it again without
-	// using up a retry, a limited number of times.
-	if attemptStatus == "abandoned" {
-		var abandoned int
-		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM attempts WHERE step_id = $1::uuid AND status = 'abandoned'`, step.id).Scan(&abandoned); err != nil {
-			return err
+// backoff is how long a step waits before its first retry: what its
+// definition says, or the engine's own when it says nothing readable.
+func (e *Engine) backoff(st *spec.Step) time.Duration {
+	if st.Retry != nil && st.Retry.Backoff != "" {
+		if d, err := spec.ParseDuration(st.Retry.Backoff); err == nil {
+			return d
 		}
-		if abandoned <= e.MaxAbandoned {
-			return e.requeue(ctx, tx, run, step, 0, true, "step.requeued")
-		}
-		f = failure("worker_lost", fmt.Sprintf("the worker disappeared %d times", abandoned))
-	} else if f.Retryable && step.attemptsMade < step.maxAttempts {
-		backoff := e.BackoffBase
-		if st.Retry != nil && st.Retry.Backoff != "" {
-			if d, err := spec.ParseDuration(st.Retry.Backoff); err == nil {
-				backoff = d
-			}
-		}
-		return e.requeue(ctx, tx, run, step, backoff<<(step.attemptsMade-1), false, "step.retrying")
 	}
-	return e.stepFailed(ctx, tx, run, step, f)
+	return e.BackoffBase
 }
 
 // requeue makes a step runnable again after a delay. With refund set, the
@@ -867,29 +930,40 @@ func (e *Engine) Defer(ctx context.Context, token string, after time.Duration) e
 		if err != nil {
 			return e.failRun(ctx, tx, run, failure("definition_invalid", err.Error()))
 		}
-		if st.Timeout != "" {
-			if limit, err := spec.ParseDuration(st.Timeout); err == nil {
-				// The database's clock, because it also set started_at. Only
-				// the polls since the last attempt that ended in failure count.
-				var over bool
-				if err := tx.QueryRow(ctx, `
-					SELECT now() - MIN(started_at) >= make_interval(secs => $2::float8) FROM attempts
-					WHERE step_id = $1::uuid AND number > COALESCE((
-						SELECT MAX(number) FROM attempts WHERE step_id = $1::uuid AND status NOT IN ('running', 'deferred')), 0)`,
-					step.id, limit.Seconds()).Scan(&over); err != nil {
-					return err
-				}
-				if over {
-					return e.failTx(ctx, tx, att, run, step, st,
-						Failure{Type: "timeout", Message: "the step was not completed in time", Actor: "engine"}, "timed_out", nil)
-				}
-			}
+		over, err := pollingTooLong(ctx, tx, step.id, st)
+		if err != nil {
+			return err
+		}
+		if over {
+			return e.failTx(ctx, tx, att, run, step, st,
+				Failure{Type: "timeout", Message: "the step was not completed in time", Actor: "engine"}, "timed_out", nil)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE attempts SET status = 'deferred', finished_at = now(), lease_until = NULL WHERE id = $1::uuid`, att.id); err != nil {
 			return err
 		}
 		return e.requeue(ctx, tx, run, step, after, true, "step.deferred")
 	})
+}
+
+// pollingTooLong reports whether a step has been polling for longer than its
+// timeout. A step with no timeout, or one that cannot be read, never has.
+func pollingTooLong(ctx context.Context, tx pgx.Tx, stepID string, st *spec.Step) (bool, error) {
+	if st.Timeout == "" {
+		return false, nil
+	}
+	limit, err := spec.ParseDuration(st.Timeout)
+	if err != nil {
+		return false, nil
+	}
+	// The database's clock, because it also set started_at. Only the polls
+	// since the last attempt that ended in failure count.
+	var over bool
+	err = tx.QueryRow(ctx, `
+		SELECT now() - MIN(started_at) >= make_interval(secs => $2::float8) FROM attempts
+		WHERE step_id = $1::uuid AND number > COALESCE((
+			SELECT MAX(number) FROM attempts WHERE step_id = $1::uuid AND status NOT IN ('running', 'deferred')), 0)`,
+		stepID, limit.Seconds()).Scan(&over)
+	return over, err
 }
 
 // --- human tasks ---------------------------------------------------------------------------
@@ -949,37 +1023,7 @@ func (e *Engine) Decide(ctx context.Context, taskID, actor, outcome, note string
 		return fmt.Errorf("a decision needs an actor: %w", ErrNotAllowed)
 	}
 	return e.inTx(ctx, func(tx pgx.Tx) error {
-		var attemptID, status string
-		var excluded, user *string
-		var outcomes []string
-		err := tx.QueryRow(ctx, `
-			SELECT t.attempt_id::text, t.status, t.excluded_actor, t.assignee_user, t.outcomes
-			FROM human_tasks t JOIN runs r ON r.id = t.run_id
-			WHERE t.id = $1::uuid AND r.workspace_id = $2::uuid FOR UPDATE OF t`, taskID, e.workspace).Scan(&attemptID, &status, &excluded, &user, &outcomes)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("task %s: %w", taskID, ErrNotFound)
-		}
-		if err != nil {
-			return err
-		}
-		if status != "pending" {
-			return ErrTaskClosed
-		}
-		if excluded != nil && *excluded == actor {
-			return fmt.Errorf("%s started this run and may not decide it: %w", actor, ErrNotAllowed)
-		}
-		if user != nil && *user != actor {
-			return fmt.Errorf("this task is assigned to %s: %w", *user, ErrNotAllowed)
-		}
-		if !slices.Contains(outcomes, outcome) {
-			return fmt.Errorf("outcome %q is not one of %v", outcome, outcomes)
-		}
-		att := &attemptRow{id: attemptID}
-		err = tx.QueryRow(ctx, `SELECT step_id::text, number FROM attempts WHERE id = $1::uuid AND status = 'waiting' FOR UPDATE`,
-			attemptID).Scan(&att.stepID, &att.number)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrTaskClosed
-		}
+		att, err := e.lockTask(ctx, tx, taskID, actor, outcome)
 		if err != nil {
 			return err
 		}
@@ -994,6 +1038,47 @@ func (e *Engine) Decide(ctx context.Context, taskID, actor, outcome, note string
 		output, _ := json.Marshal(map[string]any{"outcome": outcome, "decided_by": actor, "note": note, "data": extra})
 		return e.completeTx(ctx, tx, att, Result{Output: output, Outcome: outcome, Actor: actor})
 	})
+}
+
+// lockTask holds a pending task and its waiting attempt for a decision, and
+// returns the attempt. It refuses a task that is closed, an actor who may not
+// decide it, and an outcome the task does not offer.
+func (e *Engine) lockTask(ctx context.Context, tx pgx.Tx, taskID, actor, outcome string) (*attemptRow, error) {
+	var attemptID, status string
+	var excluded, user *string
+	var outcomes []string
+	err := tx.QueryRow(ctx, `
+		SELECT t.attempt_id::text, t.status, t.excluded_actor, t.assignee_user, t.outcomes
+		FROM human_tasks t JOIN runs r ON r.id = t.run_id
+		WHERE t.id = $1::uuid AND r.workspace_id = $2::uuid FOR UPDATE OF t`, taskID, e.workspace).Scan(&attemptID, &status, &excluded, &user, &outcomes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("task %s: %w", taskID, ErrNotFound)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != "pending" {
+		return nil, ErrTaskClosed
+	}
+	if excluded != nil && *excluded == actor {
+		return nil, fmt.Errorf("%s started this run and may not decide it: %w", actor, ErrNotAllowed)
+	}
+	if user != nil && *user != actor {
+		return nil, fmt.Errorf("this task is assigned to %s: %w", *user, ErrNotAllowed)
+	}
+	if !slices.Contains(outcomes, outcome) {
+		return nil, fmt.Errorf("outcome %q is not one of %v", outcome, outcomes)
+	}
+	att := &attemptRow{id: attemptID}
+	err = tx.QueryRow(ctx, `SELECT step_id::text, number FROM attempts WHERE id = $1::uuid AND status = 'waiting' FOR UPDATE`,
+		attemptID).Scan(&att.stepID, &att.number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrTaskClosed
+	}
+	if err != nil {
+		return nil, err
+	}
+	return att, nil
 }
 
 // --- the sweep -------------------------------------------------------------------------------
@@ -1023,23 +1108,7 @@ func (e *Engine) Sweep(ctx context.Context) (Swept, error) {
 		out.Scheduled++
 	}
 	for {
-		found := false
-		err := e.inTx(ctx, func(tx pgx.Tx) error {
-			att := &attemptRow{}
-			err := tx.QueryRow(ctx, `
-				SELECT id::text, step_id::text, number FROM attempts
-				WHERE status = 'running' AND lease_until < now()
-				ORDER BY lease_until FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&att.id, &att.stepID, &att.number)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			found = true
-			out.ExpiredLeases++
-			return e.expire(ctx, tx, att, Failure{Type: "lease_expired", Message: "the worker stopped reporting", Actor: "engine"}, "abandoned")
-		})
+		found, err := e.expireLease(ctx, &out)
 		if err != nil {
 			return out, err
 		}
@@ -1048,39 +1117,7 @@ func (e *Engine) Sweep(ctx context.Context) (Swept, error) {
 		}
 	}
 	for {
-		found := false
-		err := e.inTx(ctx, func(tx pgx.Tx) error {
-			var timerID, kind, attemptID, data string
-			err := tx.QueryRow(ctx, `
-				SELECT id::text, kind, attempt_id::text, data::text FROM timers
-				WHERE fired_at IS NULL AND fire_at <= now()
-				ORDER BY fire_at FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&timerID, &kind, &attemptID, &data)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			found = true
-			if _, err := tx.Exec(ctx, `UPDATE timers SET fired_at = now() WHERE id = $1::uuid`, timerID); err != nil {
-				return err
-			}
-			att := &attemptRow{id: attemptID}
-			err = tx.QueryRow(ctx, `SELECT step_id::text, number FROM attempts WHERE id = $1::uuid AND status IN ('running', 'waiting') FOR UPDATE`,
-				attemptID).Scan(&att.stepID, &att.number)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil // the attempt finished before its timer fired
-			}
-			if err != nil {
-				return err
-			}
-			if kind == "timeout" {
-				out.Timeouts++
-				return e.expire(ctx, tx, att, Failure{Type: "timeout", Message: "the step was not completed in time", Actor: "engine"}, "timed_out")
-			}
-			out.Escalations++
-			return e.escalate(ctx, tx, att, data)
-		})
+		found, err := e.fireTimer(ctx, &out)
 		if err != nil {
 			return out, err
 		}
@@ -1089,6 +1126,69 @@ func (e *Engine) Sweep(ctx context.Context) (Swept, error) {
 		}
 	}
 	return out, nil
+}
+
+// expireLease gives up one attempt whose worker stopped reporting, in a
+// transaction of its own, and counts it in out. It reports whether there was
+// one.
+func (e *Engine) expireLease(ctx context.Context, out *Swept) (bool, error) {
+	found := false
+	err := e.inTx(ctx, func(tx pgx.Tx) error {
+		att := &attemptRow{}
+		err := tx.QueryRow(ctx, `
+			SELECT id::text, step_id::text, number FROM attempts
+			WHERE status = 'running' AND lease_until < now()
+			ORDER BY lease_until FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&att.id, &att.stepID, &att.number)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		out.ExpiredLeases++
+		return e.expire(ctx, tx, att, Failure{Type: "lease_expired", Message: "the worker stopped reporting", Actor: "engine"}, "abandoned")
+	})
+	return found, err
+}
+
+// fireTimer acts on one timer that has come due, in a transaction of its own,
+// and counts what it did in out. It reports whether there was one.
+func (e *Engine) fireTimer(ctx context.Context, out *Swept) (bool, error) {
+	found := false
+	err := e.inTx(ctx, func(tx pgx.Tx) error {
+		var timerID, kind, attemptID, data string
+		err := tx.QueryRow(ctx, `
+			SELECT id::text, kind, attempt_id::text, data::text FROM timers
+			WHERE fired_at IS NULL AND fire_at <= now()
+			ORDER BY fire_at FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&timerID, &kind, &attemptID, &data)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		if _, err := tx.Exec(ctx, `UPDATE timers SET fired_at = now() WHERE id = $1::uuid`, timerID); err != nil {
+			return err
+		}
+		att := &attemptRow{id: attemptID}
+		err = tx.QueryRow(ctx, `SELECT step_id::text, number FROM attempts WHERE id = $1::uuid AND status IN ('running', 'waiting') FOR UPDATE`,
+			attemptID).Scan(&att.stepID, &att.number)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // the attempt finished before its timer fired
+		}
+		if err != nil {
+			return err
+		}
+		if kind == "timeout" {
+			out.Timeouts++
+			return e.expire(ctx, tx, att, Failure{Type: "timeout", Message: "the step was not completed in time", Actor: "engine"}, "timed_out")
+		}
+		out.Escalations++
+		return e.escalate(ctx, tx, att, data)
+	})
+	return found, err
 }
 
 func (e *Engine) expire(ctx context.Context, tx pgx.Tx, att *attemptRow, f Failure, status string) error {
@@ -1150,79 +1250,97 @@ func (e *Engine) Resume(ctx context.Context, runID, actor string, budgetUSD floa
 		if run.status != "blocked" {
 			return ErrNotBlocked
 		}
-		if budgetUSD > 0 {
-			run.budget = &budgetUSD
-			if _, err := tx.Exec(ctx, `UPDATE runs SET budget_usd = $2::numeric WHERE id = $1::uuid`, run.id, budgetUSD); err != nil {
-				return err
-			}
-		}
-		if run.budget != nil && run.spent >= *run.budget {
-			return fmt.Errorf("the run has spent its budget; resume it with a larger one: %w", ErrNotAllowed)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE runs SET error = NULL WHERE id = $1::uuid`, run.id); err != nil {
+		if err := e.unblock(ctx, tx, run, actor, budgetUSD); err != nil {
 			return err
 		}
-		if err := e.event(ctx, tx, run, nil, nil, "run.resumed", actor, nil); err != nil {
+		retried, err := e.retryFailedStep(ctx, tx, run)
+		if err != nil || retried {
 			return err
 		}
-
-		// Retry the step that failed, if one did.
-		var stepID, key string
-		var made int
-		err = tx.QueryRow(ctx, `
-			SELECT id::text, step_key, attempts_made FROM steps
-			WHERE run_id = $1::uuid AND status = 'failed' AND compensates IS NULL
-			ORDER BY finished_at DESC LIMIT 1`, run.id).Scan(&stepID, &key, &made)
-		if err == nil {
-			st, _ := run.def.Step(key)
-			extra := 1
-			if st != nil {
-				extra = st.MaxAttempts()
-			}
-			if _, err := tx.Exec(ctx, `
-				UPDATE steps SET status = 'runnable', error = NULL, finished_at = NULL, not_before = now(), max_attempts = $2
-				WHERE id = $1::uuid`, stepID, made+extra); err != nil {
-				return err
-			}
-			if err := e.setRunStatus(ctx, tx, run, "running"); err != nil {
-				return err
-			}
-			return e.wake(ctx, tx, run.id)
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-
-		// Otherwise the run stopped after a step that succeeded, such as on its
-		// budget. Carry on from that step.
-		var output *string
-		var label, outcome string
-		err = tx.QueryRow(ctx, `
-			SELECT step_key, output::text, COALESCE(label, ''), COALESCE(outcome, '') FROM steps
-			WHERE run_id = $1::uuid AND status = 'succeeded' AND compensates IS NULL
-			ORDER BY finished_at DESC LIMIT 1`, run.id).Scan(&key, &output, &label, &outcome)
-		if err != nil {
-			return fmt.Errorf("find where to resume from: %w", err)
-		}
-		st, _ := run.def.Step(key)
-		if st == nil {
-			return e.failRun(ctx, tx, run, failure("definition_invalid", "step "+key+" is not in the definition"))
-		}
-		scope, err := e.scope(ctx, tx, run)
-		if err != nil {
-			return err
-		}
-		if output != nil {
-			if err := json.Unmarshal([]byte(*output), &scope.Output); err != nil {
-				return err
-			}
-		}
-		scope.Label, scope.Outcome = label, outcome
-		if err := e.setRunStatus(ctx, tx, run, "running"); err != nil {
-			return err
-		}
-		return e.advance(ctx, tx, run, st, scope)
+		return e.carryOn(ctx, tx, run)
 	})
+}
+
+// unblock records that a blocked run is being resumed, with a new budget when
+// one is given. It refuses a run whose budget is already spent.
+func (e *Engine) unblock(ctx context.Context, tx pgx.Tx, run *runRow, actor string, budgetUSD float64) error {
+	if budgetUSD > 0 {
+		run.budget = &budgetUSD
+		if _, err := tx.Exec(ctx, `UPDATE runs SET budget_usd = $2::numeric WHERE id = $1::uuid`, run.id, budgetUSD); err != nil {
+			return err
+		}
+	}
+	if run.budget != nil && run.spent >= *run.budget {
+		return fmt.Errorf("the run has spent its budget; resume it with a larger one: %w", ErrNotAllowed)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE runs SET error = NULL WHERE id = $1::uuid`, run.id); err != nil {
+		return err
+	}
+	return e.event(ctx, tx, run, nil, nil, "run.resumed", actor, nil)
+}
+
+// retryFailedStep makes the step a resumed run failed on runnable again, with
+// a fresh set of attempts. It reports false when no step of the run failed.
+func (e *Engine) retryFailedStep(ctx context.Context, tx pgx.Tx, run *runRow) (bool, error) {
+	var stepID, key string
+	var made int
+	err := tx.QueryRow(ctx, `
+		SELECT id::text, step_key, attempts_made FROM steps
+		WHERE run_id = $1::uuid AND status = 'failed' AND compensates IS NULL
+		ORDER BY finished_at DESC LIMIT 1`, run.id).Scan(&stepID, &key, &made)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	st, _ := run.def.Step(key)
+	extra := 1
+	if st != nil {
+		extra = st.MaxAttempts()
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE steps SET status = 'runnable', error = NULL, finished_at = NULL, not_before = now(), max_attempts = $2
+		WHERE id = $1::uuid`, stepID, made+extra); err != nil {
+		return false, err
+	}
+	if err := e.setRunStatus(ctx, tx, run, "running"); err != nil {
+		return false, err
+	}
+	return true, e.wake(ctx, tx, run.id)
+}
+
+// carryOn moves a resumed run on from the last step that succeeded. It is for
+// a run that stopped after a step succeeded, such as on its budget.
+func (e *Engine) carryOn(ctx context.Context, tx pgx.Tx, run *runRow) error {
+	var key string
+	var output *string
+	var label, outcome string
+	err := tx.QueryRow(ctx, `
+		SELECT step_key, output::text, COALESCE(label, ''), COALESCE(outcome, '') FROM steps
+		WHERE run_id = $1::uuid AND status = 'succeeded' AND compensates IS NULL
+		ORDER BY finished_at DESC LIMIT 1`, run.id).Scan(&key, &output, &label, &outcome)
+	if err != nil {
+		return fmt.Errorf("find where to resume from: %w", err)
+	}
+	st, _ := run.def.Step(key)
+	if st == nil {
+		return e.failRun(ctx, tx, run, failure("definition_invalid", "step "+key+" is not in the definition"))
+	}
+	scope, err := e.scope(ctx, tx, run)
+	if err != nil {
+		return err
+	}
+	if output != nil {
+		if err := json.Unmarshal([]byte(*output), &scope.Output); err != nil {
+			return err
+		}
+	}
+	scope.Label, scope.Outcome = label, outcome
+	if err := e.setRunStatus(ctx, tx, run, "running"); err != nil {
+		return err
+	}
+	return e.advance(ctx, tx, run, st, scope)
 }
 
 // clip cuts a stored prompt or reply to a size that is safe to keep.
