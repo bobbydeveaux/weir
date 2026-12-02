@@ -64,7 +64,8 @@ jobs:
           path: bin/tools
           key: go-tools-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('scripts/go-tool') }}
       - name: Formatting (gofumpt and gci, the whole codebase)
-        run: ./scripts/go-tool golangci-lint fmt --diff ./... || { echo "Formatting needed: run make fmt"; exit 1; }
+        run: |
+          ./scripts/go-tool golangci-lint fmt --diff ./... || { echo "Formatting needed. Run make fmt"; exit 1; }
       - name: golangci-lint (new code only)
         if: ${{ !cancelled() }}
         run: make lint
