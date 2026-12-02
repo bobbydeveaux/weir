@@ -124,7 +124,7 @@ A repository that builds, tests and runs with one command.
   - [x] Stage 3, the mechanical fixes: the 74 formatting and full-stop findings, made by the tools and nothing else. `make fmt` and the formatting check in `make check` and CI are now gofumpt and gci, on the whole codebase. What is left is complexity: 76 findings (#176)
   - [ ] Stage 4, the over-complex functions, a package at a time. None is over cyclomatic 15 or cognitive 20 once its package is ticked, by golangci-lint and by pulse, and no behaviour changes:
     - [x] `engine`: 17 functions split into named helpers, each taking the caller's transaction; the SQL sent is the same but for indentation (#177)
-    - [ ] `worker` (#178)
+    - [x] `worker`: 12 functions split; the closures inside the Register functions are now named handlers (#178)
     - [ ] `spec` (#179)
     - [ ] `api` (#180)
     - [ ] `runner` (#181)
