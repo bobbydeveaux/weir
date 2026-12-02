@@ -2,7 +2,7 @@ DATABASE_URL ?= postgres://weir:weir@localhost:54329/weir?sslmode=disable
 PULSE_MAX_CCN ?= 15
 PULSE_MAX_COGNITIVE ?= 20
 
-.PHONY: help up down run migrate build test test-db fmt vet lint lint-all vuln pulse sqllint check spec hooks
+.PHONY: help up down run migrate build test test-db fmt vet lint vuln pulse sqllint check spec hooks
 
 help: ## Show this help
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -34,13 +34,8 @@ fmt: ## Format the code (gofumpt and gci, as .golangci.yml sets them)
 vet: ## Run go vet
 	go vet ./...
 
-lint: ## Lint the Go: new code only, until the backlog is gone (git fetch first)
+lint: ## Lint the Go, the whole codebase (.golangci.yml)
 	./scripts/go-tool golangci-lint run ./...
-
-lint-all: ## Lint the Go: every finding, not only those in new code
-	@mkdir -p bin
-	@sed '/new-from-rev/d' .golangci.yml > bin/golangci-all.yml
-	./scripts/go-tool golangci-lint run -c bin/golangci-all.yml ./...
 
 vuln: ## Known vulnerabilities reachable from the code (govulncheck, vuln.go.dev)
 	./scripts/go-tool govulncheck ./...
@@ -52,10 +47,10 @@ pulse: ## Complexity per function: cyclomatic 15, cognitive 20, tests left out
 sqllint: ## Lint the SQL: new migrations, and the queries in engine/sql (sqlfluff, in Docker)
 	./scripts/sqlfluff lint engine/store/migrations engine/sql
 
-check: ## What CI runs: formatting, vet, lint, vulnerabilities, the SQL and every test
+check: ## What CI runs: formatting, vet, lint, complexity, vulnerabilities, the SQL and every test
 	@./scripts/go-tool golangci-lint fmt --diff ./... || { echo "Formatting needed: run make fmt"; exit 1; }
 	go vet ./...
-	$(MAKE) lint vuln sqllint
+	$(MAKE) lint pulse vuln sqllint
 	$(MAKE) test-db
 
 spec: ## Check the specs: their form, and that each requirement names what proves it

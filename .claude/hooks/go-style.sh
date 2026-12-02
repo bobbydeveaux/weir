@@ -21,8 +21,7 @@
 # The fast linters are those that need no type information: gocyclo,
 # gocognit, dupl, godot, misspell, nolintlint, ineffassign, and the gofumpt
 # and gci formatters. revive, staticcheck, errorlint and errname need the
-# whole program and run in `make lint` and CI. The config's new-from-rev
-# applies here too, so only what the branch changed is reported.
+# whole program and run in `make lint` and CI.
 set -u
 
 command -v jq >/dev/null 2>&1 || exit 0
@@ -34,9 +33,8 @@ case "$file" in
 esac
 [ -f "$file" ] || exit 0
 
-# Physical paths throughout: golangci-lint matches new-from-rev's git diff to
-# its findings by path, and a symlinked directory (macOS /tmp) would make
-# them disagree. This works in any worktree.
+# Physical paths throughout, so that a symlinked directory (macOS /tmp) and
+# git agree on where the file is. This works in any worktree.
 dir="$(cd -P "$(dirname "$file")" 2>/dev/null && pwd -P)" || exit 0
 root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || exit 0
 root="$(cd -P "$root" && pwd -P)" || exit 0
@@ -70,7 +68,7 @@ out="$(cd "$root" && ./scripts/go-tool golangci-lint run --fast-only --allow-par
 status=$?
 if [ "$status" -ne 0 ]; then
 	unbuilt "$status" "$out"
-	printf 'golangci-lint run --fast-only %s (.golangci.yml, new code only) found this; fix it before carrying on:\n%s\n' "$pkg" "$out" >&2
+	printf 'golangci-lint run --fast-only %s (.golangci.yml) found this; fix it before carrying on:\n%s\n' "$pkg" "$out" >&2
 	exit 2
 fi
 exit 0

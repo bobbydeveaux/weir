@@ -75,8 +75,9 @@ Some of what is built has not met the real service it is for. Tested against a s
 make up        # start Postgres on localhost:54329
 make test      # tests that need no database
 make test-db   # every test, against Postgres
-make check     # what CI runs: formatting, vet, lint, known vulnerabilities, the SQL of new migrations, and every test
-make lint      # golangci-lint on what your branch changed (make lint-all for everything)
+make check     # what CI runs: formatting, vet, lint, complexity, known vulnerabilities, the SQL, and every test
+make lint      # golangci-lint on the whole codebase
+make pulse     # the complexity limit on every function
 make vuln      # known vulnerabilities your Go and your modules have that the code can reach
 make spec      # the specs in openspec/: their form, and that each requirement names what proves it
 make hooks     # once: run the spec checks before every commit
