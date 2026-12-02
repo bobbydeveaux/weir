@@ -237,10 +237,11 @@ curl -X POST $WEIR/v1/drafts/5b0c…/publish -H "Authorization: Bearer $WRITER_K
 - **A new prompt is named at the version it will get.** If `reply` is at version 3, the draft's YAML says `reply@4`. For a key that was never published it says `reply@1`. The error tells you the number if you get it wrong.
 - **Publishing a draft publishes its prompts and its workflow together,** or none of them. It needs the `writer` role. The new version records the draft it came from.
 - **A draft goes stale.** If the workflow, or a prompt the draft adds, has been published by someone else since the draft was saved, publishing it is refused with 409: what was reviewed is no longer what would happen. Save it again.
-- **A changed draft is a new draft.** Name the one it takes the place of in `replaces`, and that one becomes `superseded`.
+- **A changed draft is a new draft.** Name the one it takes the place of in `replaces`, and that one becomes `superseded`. A proposer replaces and discards only its own drafts. "Its own" goes by the name the key acts as, so a proposer key made with `--act-as` is trusted to say who it is acting for.
+- **Two publishes never cross.** A draft is refused as out of date if the workflow, or a prompt it adds, is published by someone else first, even at the same moment.
 - `GET /v1/drafts` lists them, newest first, and `?state=open` narrows the list. `GET /v1/drafts/{id}` returns one with its YAML.
 
-The console lists drafts under **Drafts**. A draft's page shows what was asked for, any warning, the handlers, connections and prompts the workflow uses, what it adds and removes against the live version, and each new prompt. Publish and Discard are on that page. `review_url` is its address.
+The console lists drafts under **Drafts**. A draft's page shows what was asked for, any warning, the handlers, connections, prompts and agent tools the workflow names (read by the server from the parsed YAML, and returned as `uses`), what it adds and removes against the live version, and each new prompt. Publish and Discard are on that page. `review_url` is its address.
 
 ### Writing a workflow from chat
 
@@ -259,7 +260,7 @@ Then ask in plain words: "make me a workflow that drafts a reply to each complai
 | `weir_catalogue` | The handlers, tools, connections, prompts and workflows the workspace has | `reader` |
 | `weir_get_workflow`, `weir_get_template` | A published workflow's YAML; a prompt's versions | `reader` |
 | `weir_check_draft` | Checks a workflow and stores nothing | `reader` |
-| `weir_save_draft` | Saves a draft for review | `proposer` |
+| `weir_save_draft` | Saves a draft for review. A proposer replaces only its own | `proposer` |
 | `weir_list_drafts`, `weir_get_draft` | Reads drafts | `reader` |
 | `weir_discard_draft` | Closes a draft. A proposer closes only its own | `proposer` |
 | `weir_publish_draft` | Publishes a saved draft, by its id | `writer` |
@@ -269,6 +270,7 @@ Then ask in plain words: "make me a workflow that drafts a reply to each complai
 - **`WEIR_MCP=drafts`** takes the publish tool away, for a server where every publish should be a person's own request to the API or the console. `WEIR_MCP=off` switches `/mcp` off.
 - **No tool starts a run, decides a task, or makes a connection or a key.**
 - A chat assistant reads text nobody vetted, and can be talked into things. The catalogue's tool descriptions are written by whoever runs those tools. The limits above are what stand between that and a live workflow, so think before giving an assistant a `writer` key.
+- **A web page cannot call `/mcp`**, unless it is the console at `WEIR_CONSOLE_URL`: a request with any other `Origin` is answered 403. An assistant that is not a page sends none.
 - It is the streamable HTTP transport with no session. Under `WEIR_API_PREFIX=/api` it is at `/api/mcp`.
 
 Proven with Claude Code on 1 December 2026: a proposer's key drafted a four-step workflow with a new prompt, was refused when asked to publish, and a writer's key published the same draft from chat.

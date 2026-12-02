@@ -1,12 +1,13 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/bobbydeveaux/weir/engine"
 	"github.com/bobbydeveaux/weir/spec"
@@ -90,7 +91,7 @@ var mcpTools = []mcpTool{
 				Version         int
 			}
 			if err := json.Unmarshal(args, &in); err != nil {
-				return nil, errors.New("the arguments could not be read")
+				return nil, errUnreadable
 			}
 			raw, err := s.in(r).Definition(r.Context(), in.Namespace, in.Name, in.Version)
 			if err != nil {
@@ -109,7 +110,7 @@ var mcpTools = []mcpTool{
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
 			var in struct{ Key string }
 			if err := json.Unmarshal(args, &in); err != nil {
-				return nil, errors.New("the arguments could not be read")
+				return nil, errUnreadable
 			}
 			return s.in(r).TemplateVersions(r.Context(), in.Key)
 		}},
@@ -119,7 +120,7 @@ var mcpTools = []mcpTool{
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
 			var in engine.DraftInput
 			if err := json.Unmarshal(args, &in); err != nil {
-				return nil, errors.New("the arguments could not be read")
+				return nil, errUnreadable
 			}
 			return s.in(r).Check(r.Context(), []byte(in.Definition), in.Prompts)
 		}},
@@ -134,7 +135,9 @@ var mcpTools = []mcpTool{
 		schema:      object(nil, map[string]any{"state": map[string]any{"type": "string", "enum": []string{engine.DraftOpen, engine.DraftPublished, engine.DraftDiscarded, engine.DraftSuperseded}}}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
 			var in struct{ State string }
-			_ = json.Unmarshal(args, &in)
+			if err := json.Unmarshal(args, &in); err != nil {
+				return nil, errUnreadable
+			}
 			return s.in(r).Drafts(r.Context(), in.State)
 		}},
 	{name: "weir_get_draft", needs: engine.RoleReader, reads: true,
@@ -142,7 +145,9 @@ var mcpTools = []mcpTool{
 		schema:      object([]string{"id"}, map[string]any{"id": text}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
 			var in struct{ ID string }
-			_ = json.Unmarshal(args, &in)
+			if err := json.Unmarshal(args, &in); err != nil {
+				return nil, errUnreadable
+			}
 			return s.in(r).Draft(r.Context(), in.ID)
 		}},
 	{name: "weir_publish_draft", needs: engine.RoleWriter,
@@ -150,7 +155,9 @@ var mcpTools = []mcpTool{
 		schema:      object([]string{"id"}, map[string]any{"id": text}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
 			var in struct{ ID string }
-			_ = json.Unmarshal(args, &in)
+			if err := json.Unmarshal(args, &in); err != nil {
+				return nil, errUnreadable
+			}
 			out, err := s.in(r).PublishDraft(r.Context(), in.ID, mcpActor(r), engine.ViaMCP)
 			if err != nil {
 				return nil, err
@@ -162,14 +169,18 @@ var mcpTools = []mcpTool{
 		schema:      object([]string{"id"}, map[string]any{"id": text}),
 		run: func(s *server, r *http.Request, args json.RawMessage) (any, error) {
 			var in struct{ ID string }
-			_ = json.Unmarshal(args, &in)
-			p := principalOf(r)
-			if err := s.in(r).DiscardDraft(r.Context(), in.ID, mcpActor(r), p != nil && p.role == engine.RoleProposer); err != nil {
+			if err := json.Unmarshal(args, &in); err != nil {
+				return nil, errUnreadable
+			}
+			if err := s.in(r).DiscardDraft(r.Context(), in.ID, mcpActor(r), ownOnly(r)); err != nil {
 				return nil, err
 			}
 			return map[string]string{"id": in.ID, "state": engine.DraftDiscarded}, nil
 		}},
 }
+
+// errUnreadable answers arguments that are not what the tool's schema asks for.
+var errUnreadable = errors.New("the arguments could not be read: send what the tool's input schema describes")
 
 // mcpActor is who a tool call is made by. With keys off and nobody named, it
 // is recorded as a chat assistant.
@@ -179,9 +190,6 @@ func mcpActor(r *http.Request) string {
 	}
 	return "mcp"
 }
-
-// roleRank orders the roles: each may do what those before it may.
-var roleRank = map[string]int{engine.RoleReader: 0, engine.RoleProposer: 1, engine.RoleWriter: 2, engine.RoleAdmin: 3}
 
 // offered lists the tools this server gives out. A server that takes drafts
 // only gives no way to publish.
@@ -226,8 +234,9 @@ func (s *server) mcpCatalogue(r *http.Request, _ json.RawMessage) (any, error) {
 func (s *server) mcpSaveDraft(r *http.Request, args json.RawMessage) (any, error) {
 	var in engine.DraftInput
 	if err := json.Unmarshal(args, &in); err != nil {
-		return nil, errors.New("the arguments could not be read")
+		return nil, errUnreadable
 	}
+	in.Own = ownOnly(r)
 	saved, checked, err := s.in(r).SaveDraft(r.Context(), in, mcpActor(r))
 	if err != nil {
 		return nil, err
@@ -245,8 +254,25 @@ func (s *server) mcpSaveDraft(r *http.Request, args json.RawMessage) (any, error
 		"review_url": s.reviewURL(r, saved.ID), "may_publish": may, "warnings": checked.Warnings, "not_yet_enforced": checked.Unsupported, "next": next}, nil
 }
 
+// ownOrigin reports whether a page's origin is the console's.
+func (s *server) ownOrigin(origin string) bool {
+	if s.consoleURL == "" {
+		return false
+	}
+	page, err1 := url.Parse(origin)
+	console, err2 := url.Parse(s.consoleURL)
+	return err1 == nil && err2 == nil && page.Host != "" && strings.EqualFold(page.Scheme, console.Scheme) && strings.EqualFold(page.Host, console.Host)
+}
+
 // mcp answers one JSON-RPC request.
 func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
+	// A request a web page makes carries the page's address. Only the console
+	// is a page with any business here: any other is a site the person happens
+	// to have open, reaching a server their browser can see.
+	if origin := r.Header.Get("Origin"); origin != "" && !s.ownOrigin(origin) {
+		reply(w, http.StatusForbidden, map[string]string{"error": "this server does not answer /mcp for a page at " + origin})
+		return
+	}
 	if r.Method != http.MethodPost {
 		// There is no stream to open: every answer is the reply to a request.
 		w.Header().Set("Allow", http.MethodPost)
@@ -275,8 +301,12 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, http.StatusOK, out)
 	}
-	if err := json.Unmarshal(raw, &req); err != nil || req.Method == "" {
-		answer(nil, &rpcError{-32700, "the request is not a JSON-RPC request"})
+	if err := json.Unmarshal(raw, &req); err != nil {
+		answer(nil, &rpcError{-32700, "the request is not JSON"})
+		return
+	}
+	if req.Method == "" {
+		answer(nil, &rpcError{-32600, "the request is not a JSON-RPC request: it names no method"})
 		return
 	}
 	// A notification has no id and wants no answer.
@@ -316,7 +346,7 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 			answer(nil, &rpcError{-32602, "there is no tool named " + in.Name})
 			return
 		}
-		answer(s.callTool(r.Context(), r, mcpTools[i], in.Arguments), nil)
+		answer(s.callTool(r, mcpTools[i], in.Arguments), nil)
 	default:
 		answer(nil, &rpcError{-32601, "this server does not answer " + req.Method})
 	}
@@ -325,7 +355,7 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 // callTool runs one tool and returns its result in the protocol's form. A
 // tool that fails, or that the caller may not use, answers with an error the
 // assistant can read, not with a protocol error.
-func (s *server) callTool(_ context.Context, r *http.Request, tool mcpTool, args json.RawMessage) map[string]any {
+func (s *server) callTool(r *http.Request, tool mcpTool, args json.RawMessage) map[string]any {
 	failed := func(why string) map[string]any {
 		return map[string]any{"content": []map[string]string{{"type": "text", "text": why}}, "isError": true}
 	}
@@ -333,7 +363,7 @@ func (s *server) callTool(_ context.Context, r *http.Request, tool mcpTool, args
 		return failed("this server takes drafts only: a person publishes a draft in the console")
 	}
 	// With keys off there is nobody to check, as on the rest of the API.
-	if p := principalOf(r); p != nil && roleRank[p.role] < roleRank[tool.needs] {
+	if p := principalOf(r); p != nil && !engine.RoleAllows(p.role, tool.needs) {
 		return failed(fmt.Sprintf("%s needs a key with the %s role, and this key's role is %s", tool.name, tool.needs, p.role))
 	}
 	if len(args) == 0 {

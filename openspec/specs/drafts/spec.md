@@ -48,7 +48,7 @@ A draft MAY hold prompts, each with a key, a `user` text and the optional fields
 - **THEN** the draft is refused, and the error says the next version is 4
 
 ### Requirement: A saved draft never changes
-A draft's YAML, prompts and description MUST NOT change once saved. A draft MAY name one open draft of the same workflow as the one it `replaces`; saving it SHALL move that draft to the state `superseded`. A draft's state SHALL be one of `open`, `published`, `discarded` or `superseded`.
+A draft's YAML, prompts and description MUST NOT change once saved. A draft MAY name one open draft of the same workflow as the one it `replaces`; saving it SHALL move that draft to the state `superseded`. Replacing a draft closes it, so a `proposer` MUST be refused with 403 when the draft it names was saved by someone else. A draft's state SHALL be one of `open`, `published`, `discarded` or `superseded`.
 
 #### Scenario: A second attempt
 - **WHEN** a draft is saved that names an open draft as the one it replaces
@@ -58,6 +58,10 @@ A draft's YAML, prompts and description MUST NOT change once saved. A draft MAY 
 #### Scenario: Replacing a draft of another workflow
 - **WHEN** a draft of `support/triage` names a draft of `billing/refund` as the one it replaces
 - **THEN** the reply is 400, and neither draft changes
+
+#### Scenario: A proposer replaces someone else's draft
+- **WHEN** a proposer saves a draft that names, as the one it replaces, an open draft another proposer saved
+- **THEN** the reply is 403, and the other proposer's draft is still `open`
 
 ### Requirement: A person publishes a draft
 `POST /v1/drafts/{id}/publish` SHALL publish an open draft's prompts and then its workflow, in one transaction, and move the draft to `published`. It needs a role that may publish a definition. The reply SHALL be that of publishing a definition. The new version SHALL record the draft it came from and who published it. A draft that is not open is answered 409.
@@ -80,7 +84,7 @@ A draft's YAML, prompts and description MUST NOT change once saved. A draft MAY 
 - **THEN** the reply is 400, the draft is still `open`, and its prompt was not published
 
 ### Requirement: A stale draft is not published
-A draft SHALL record the live version of its workflow when it was saved, or that there was none. Publishing MUST be refused with 409 when the live version is no longer that one, or when a prompt the draft adds would no longer get the version its YAML names. The error SHALL say which, and the draft stays `open`.
+A draft SHALL record the live version of its workflow when it was saved, or that there was none. Publishing MUST be refused with 409 when the live version is no longer that one, or when a prompt the draft adds would no longer get the version its YAML names. The error SHALL say which, and the draft stays `open`. The check and the publish MUST be one step: a publish of the same workflow, or of a prompt the draft adds, that is under way at the same moment SHALL finish first and be seen.
 
 #### Scenario: Someone published in between
 - **WHEN** a draft is saved against version 2, version 3 is then published by hand, and the draft is published
@@ -90,8 +94,17 @@ A draft SHALL record the live version of its workflow when it was saved, or that
 - **WHEN** a draft names a new prompt as `reply@4`, and `reply` version 4 is published by hand before the draft is
 - **THEN** the reply is 409 and names `reply`
 
+#### Scenario: Two drafts published at once
+- **WHEN** two drafts of one workflow, written against the same version, are published at the same moment
+- **THEN** one is published and the other is answered 409
+- **AND** the live version is the one that was published
+
+#### Scenario: A prompt published at the same moment
+- **WHEN** a draft that adds `reply@1` is published while someone else's publish of `reply` version 1 is under way
+- **THEN** the draft is answered 409, and its workflow does not go live naming the other prompt
+
 ### Requirement: Drafts are listed, read and discarded
-`GET /v1/drafts` SHALL list the workspace's drafts, newest first, and `?state=` SHALL choose a state. `GET /v1/drafts/{id}` SHALL return one draft with its YAML, its prompts, its description, who saved it, its state and the live version it was written against. `POST /v1/drafts/{id}/discard` SHALL move an open draft to `discarded` and record who discarded it. A `proposer` MAY discard only a draft it saved.
+`GET /v1/drafts` SHALL list the workspace's drafts, newest first, and `?state=` SHALL choose a state; a state that is not one of the four is answered 400. `GET /v1/drafts/{id}` SHALL return one draft with its YAML, its prompts, its description, who saved it, its state and the live version it was written against. `POST /v1/drafts/{id}/discard` SHALL move an open draft to `discarded` and record who discarded it. A `proposer` MAY discard only a draft it saved.
 
 #### Scenario: Open drafts
 - **WHEN** a workspace has one open and one discarded draft, and `GET /v1/drafts?state=open` is requested
@@ -101,3 +114,10 @@ A draft SHALL record the live version of its workflow when it was saved, or that
 - **WHEN** a writer discards an open draft
 - **THEN** its state is `discarded`
 - **AND** publishing it is answered 409
+
+### Requirement: A draft says what its workflow names
+`GET /v1/drafts/{id}` SHALL list, as `uses`, the handlers, connections, prompts and agent tools the workflow names. They MUST be read from the parsed definition and not from its text, so that a name is listed however the YAML spells it.
+
+#### Scenario: A connection written in flow style
+- **WHEN** a draft's hook is written `{ "connection": tracker, path: /done, on: [run.succeeded] }` and the draft is read
+- **THEN** `uses.connections` lists `tracker`

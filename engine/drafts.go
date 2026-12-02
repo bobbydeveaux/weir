@@ -41,6 +41,9 @@ const (
 	DraftSuperseded = "superseded"
 )
 
+// DraftStates are the states a draft can be in.
+var DraftStates = []string{DraftOpen, DraftPublished, DraftDiscarded, DraftSuperseded}
+
 // How a version was published, when it came from a draft.
 const (
 	ViaAPI = "api" // over the API, which is what the console uses
@@ -210,6 +213,9 @@ type DraftInput struct {
 	// Replaces is the id of an open draft of the same workflow that this one
 	// takes the place of.
 	Replaces string `json:"replaces"`
+	// Own is set when whoever saves may close only the drafts they saved
+	// themselves, so may replace no one else's.
+	Own bool `json:"-"`
 }
 
 // SavedDraft describes a draft that has just been saved.
@@ -244,17 +250,20 @@ func (e *Engine) SaveDraft(ctx context.Context, in DraftInput, by string) (*Save
 			checked.Problems = append(checked.Problems, fmt.Sprintf("description: at most %d characters, and this is %d", maxDescription, n))
 		}
 		if in.Replaces != "" && def != nil {
-			var namespace, name, state string
+			var namespace, name, state, savedBy string
 			err := error(pgx.ErrNoRows)
 			if uuidText.MatchString(in.Replaces) {
-				err = tx.QueryRow(ctx, `SELECT namespace, name, state FROM drafts WHERE id = $1::uuid AND workspace_id = $2::uuid FOR UPDATE`,
-					in.Replaces, e.workspace).Scan(&namespace, &name, &state)
+				err = tx.QueryRow(ctx, `SELECT namespace, name, state, saved_by FROM drafts WHERE id = $1::uuid AND workspace_id = $2::uuid FOR UPDATE`,
+					in.Replaces, e.workspace).Scan(&namespace, &name, &state, &savedBy)
 			}
 			switch {
 			case errors.Is(err, pgx.ErrNoRows):
 				checked.Problems = append(checked.Problems, fmt.Sprintf("replaces: there is no draft %s", in.Replaces))
 			case err != nil:
 				return err
+			case in.Own && savedBy != by:
+				// Replacing a draft closes it, as discarding it does.
+				return fmt.Errorf("%w: draft %s was saved by %s, and your role lets you replace only your own", ErrNotAllowed, in.Replaces, savedBy)
 			case namespace != def.Namespace || name != def.Name:
 				checked.Problems = append(checked.Problems, fmt.Sprintf("replaces: draft %s is of %s/%s, not %s/%s", in.Replaces, namespace, name, def.Namespace, def.Name))
 			case state != DraftOpen:
@@ -319,6 +328,12 @@ func (e *Engine) PublishDraft(ctx context.Context, id, by, via string) (*Publish
 		if state != DraftOpen {
 			return fmt.Errorf("%w: it is %s", ErrDraftClosed, state)
 		}
+		// The workflow's row is held from here to the end, and each prompt's
+		// below, so that nobody else publishes either between the checks and
+		// the publish. Someone who got there first has finished, and is seen.
+		if _, err := lockDefinition(ctx, tx, e.workspace, namespace, name); err != nil {
+			return err
+		}
 		live, err := liveVersion(ctx, tx, e.workspace, namespace, name)
 		if err != nil {
 			return err
@@ -333,17 +348,32 @@ func (e *Engine) PublishDraft(ctx context.Context, id, by, via string) (*Publish
 		if err := json.Unmarshal([]byte(promptsJSON), &prompts); err != nil {
 			return fmt.Errorf("read the draft's prompts: %w", err)
 		}
+		// Always in the same order, so that two publishes cannot each hold a
+		// prompt the other is waiting for.
+		slices.SortFunc(prompts, func(a, b DraftPrompt) int { return strings.Compare(a.Key, b.Key) })
 		for _, p := range prompts {
+			if _, err := lockTemplate(ctx, tx, e.workspace, p.Key); err != nil {
+				return err
+			}
 			next, err := nextTemplateVersion(ctx, tx, e.workspace, p.Key)
 			if err != nil {
 				return err
 			}
-			if next != p.Version {
+			stale := func(next int) error {
 				return fmt.Errorf("%w: its workflow names the prompt %s@%d, and %s has been published since, so the next version is now %d",
 					ErrDraftStale, p.Key, p.Version, p.Key, next)
 			}
-			if _, err := publishTemplate(ctx, tx, e.workspace, p.Key, p.Template, by); err != nil {
+			if next != p.Version {
+				return stale(next)
+			}
+			// The version it was stored as is the one the workflow names, or
+			// the workflow would run a prompt nobody reviewed with it.
+			got, err := publishTemplate(ctx, tx, e.workspace, p.Key, p.Template, by)
+			if err != nil {
 				return err
+			}
+			if got != p.Version {
+				return stale(got + 1)
 			}
 		}
 		// Checked again, with the prompts now in place: a connection or a
@@ -396,6 +426,9 @@ func (e *Engine) DiscardDraft(ctx context.Context, id, by string, own bool) erro
 // Drafts lists the workspace's drafts, newest first. state narrows the list
 // to one state; empty means all.
 func (e *Engine) Drafts(ctx context.Context, state string) (json.RawMessage, error) {
+	if state != "" && !slices.Contains(DraftStates, state) {
+		return nil, fmt.Errorf("a draft's state is one of %s, not %q", strings.Join(DraftStates, ", "), state)
+	}
 	return e.list(ctx, `
 		SELECT id, namespace, name, description, state, based_on_version, replaces, saved_by, saved_at,
 			closed_by, closed_at, published_version, jsonb_array_length(prompts) AS prompts

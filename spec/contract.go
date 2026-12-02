@@ -273,3 +273,55 @@ func contractGaps() []string {
 	sort.Strings(gaps)
 	return gaps
 }
+
+// Uses is what a workflow names outside itself: what a reviewer needs to see
+// before publishing it.
+type Uses struct {
+	// Handlers are the functions its steps run, and run to undo a step.
+	Handlers []string `json:"handlers"`
+	// Connections are the third parties it calls, tells, or fetches files from.
+	Connections []string `json:"connections"`
+	// Prompts are the prompts its ai and decide steps are given.
+	Prompts []string `json:"prompts"`
+	// Tools are what its agents may call.
+	Tools []string `json:"tools"`
+}
+
+// Uses lists what the definition names, each list sorted and without repeats.
+// It is read from the parsed definition, so it finds a name however the YAML
+// was written.
+func (d *Definition) Uses() Uses {
+	sets := [4]map[string]bool{{}, {}, {}, {}}
+	add := func(i int, names ...string) {
+		for _, n := range names {
+			if n != "" {
+				sets[i][n] = true
+			}
+		}
+	}
+	for _, s := range d.Steps {
+		add(0, s.Handler, s.Compensate)
+		add(1, s.Connection)
+		add(2, s.Prompt, s.Template)
+		for _, f := range s.Files {
+			add(1, f.Connection)
+		}
+		if s.Tools != nil {
+			add(3, s.Tools.Read...)
+			add(3, s.Tools.Write...)
+			add(3, s.Tools.Approve...)
+		}
+	}
+	for _, h := range d.Hooks {
+		add(1, h.Connection)
+	}
+	list := func(i int) []string {
+		out := make([]string, 0, len(sets[i]))
+		for n := range sets[i] {
+			out = append(out, n)
+		}
+		sort.Strings(out)
+		return out
+	}
+	return Uses{Handlers: list(0), Connections: list(1), Prompts: list(2), Tools: list(3)}
+}

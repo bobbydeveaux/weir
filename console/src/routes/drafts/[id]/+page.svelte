@@ -4,7 +4,7 @@
 	import ErrorNote from '#lib/components/ErrorNote.svelte';
 	import Time from '#lib/components/Time.svelte';
 	import Yaml from '#lib/components/Yaml.svelte';
-	import { diffLines, uses } from '#lib/diff.ts';
+	import { diffLines } from '#lib/diff.ts';
 	import { useQuery } from '#lib/query.svelte.ts';
 
 	const id = $derived(page.params.id ?? '');
@@ -21,7 +21,8 @@
 	const open = $derived(d?.state === 'open');
 	// Someone has published the workflow since this draft was saved.
 	const stale = $derived(!!d && open && (d.live_version ?? 0) !== (d.based_on_version ?? 0));
-	const named = $derived(d ? uses(d.definition) : null);
+	// What the workflow names, as the server read it from the parsed definition.
+	const named = $derived(d?.uses ?? null);
 	const changes = $derived(d && live.data ? diffLines(live.data.source, d.definition) : null);
 	const added = $derived(changes?.filter((l) => l.sign === '+').length ?? 0);
 	const removed = $derived(changes?.filter((l) => l.sign === '-').length ?? 0);
@@ -128,6 +129,8 @@
 					<dd>{#each named.handlers as h (h)}<code class="mono chip">{h}</code>{:else}<span class="muted">None</span>{/each}</dd>
 					<dt>Connections</dt>
 					<dd>{#each named.connections as c (c)}<code class="mono chip">{c}</code>{:else}<span class="muted">None: it calls nothing outside Weir</span>{/each}</dd>
+					<dt>Agent tools</dt>
+					<dd>{#each named.tools as t (t)}<code class="mono chip">{t}</code>{:else}<span class="muted">None</span>{/each}</dd>
 					<dt>Prompts</dt>
 					<dd>
 						{#each named.prompts as p (p)}

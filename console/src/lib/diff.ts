@@ -36,17 +36,3 @@ export function diffLines(before: string, after: string): DiffLine[] {
 	while (j < b.length) out.push({ sign: '+', text: b[j++] });
 	return out;
 }
-
-/** What a workflow's steps name: its handlers, connections and prompts, read from the YAML. */
-export function uses(yaml: string): { handlers: string[]; connections: string[]; prompts: string[] } {
-	const find = (key: string) => {
-		const found = new Set<string>();
-		for (const m of yaml.matchAll(new RegExp(`^\\s*(?:- )?${key}:\\s*["']?([\\w.@-]+)["']?\\s*(?:#.*)?$`, 'gm'))) found.add(m[1]);
-		return [...found].sort();
-	};
-	return {
-		handlers: [...new Set([...find('handler'), ...find('compensate')])].sort(),
-		connections: find('connection'),
-		prompts: [...new Set([...find('prompt'), ...find('template')])].sort()
-	};
-}

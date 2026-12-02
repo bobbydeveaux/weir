@@ -201,11 +201,11 @@ func Parse(source []byte) (*Definition, error) {
 // WellFormed reports whether source can be read as YAML at all, whatever it
 // holds. A definition with an unknown key is well formed, and not valid.
 func WellFormed(source []byte) error {
-	var any map[string]any
-	if err := yaml.Unmarshal(source, &any); err != nil {
+	var doc map[string]any
+	if err := yaml.Unmarshal(source, &doc); err != nil {
 		return err
 	}
-	if any == nil {
+	if doc == nil {
 		return errors.New("it is empty")
 	}
 	return nil

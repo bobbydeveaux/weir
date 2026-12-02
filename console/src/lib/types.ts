@@ -244,6 +244,8 @@ export interface Draft extends Omit<DraftSummary, 'prompts'> {
 	live_version: number | null;
 	warnings: string[];
 	not_yet_enforced: string[];
+	/** What the workflow names outside itself, read from the parsed definition. */
+	uses: { handlers: string[]; connections: string[]; prompts: string[]; tools: string[] };
 }
 
 export interface Published {

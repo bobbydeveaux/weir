@@ -187,6 +187,21 @@ func (e *Engine) PublishTemplate(ctx context.Context, key string, body Template,
 }
 
 // publishTemplate stores the next version of a template within a transaction.
+// lockTemplate makes sure a prompt's row exists and holds it until the
+// transaction ends, so that only one publish of the key happens at a time.
+// Whatever is read after it sees every version already published.
+func lockTemplate(ctx context.Context, tx pgx.Tx, workspace, key string) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `
+		INSERT INTO templates (workspace_id, key) VALUES ($1::uuid, $2)
+		ON CONFLICT (workspace_id, key) DO UPDATE SET key = EXCLUDED.key
+		RETURNING id::text`, workspace, key).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("store template %q: %w", key, err)
+	}
+	return id, nil
+}
+
 func publishTemplate(ctx context.Context, tx pgx.Tx, workspace, key string, body Template, by string) (int, error) {
 	if body.Effort != "" && !slices.Contains(Efforts, body.Effort) {
 		return 0, fmt.Errorf("template %s: effort %q is not one of %s", key, body.Effort, strings.Join(Efforts, ", "))
@@ -195,13 +210,9 @@ func publishTemplate(ctx context.Context, tx pgx.Tx, workspace, key string, body
 	if err != nil {
 		return 0, err
 	}
-	var id string
-	err = tx.QueryRow(ctx, `
-		INSERT INTO templates (workspace_id, key) VALUES ($1::uuid, $2)
-		ON CONFLICT (workspace_id, key) DO UPDATE SET key = EXCLUDED.key
-		RETURNING id::text`, workspace, key).Scan(&id)
+	id, err := lockTemplate(ctx, tx, workspace, key)
 	if err != nil {
-		return 0, fmt.Errorf("store template %q: %w", key, err)
+		return 0, err
 	}
 	var version int
 	err = tx.QueryRow(ctx, `
@@ -421,16 +432,25 @@ func (e *Engine) references(ctx context.Context, q querier, def *spec.Definition
 	return append(errs, e.toolErrors(ctx, def)...)
 }
 
+// lockDefinition makes sure a workflow's row exists and holds it until the
+// transaction ends, so that only one publish of the workflow happens at a
+// time. Whatever is read after it sees every version already published.
+func lockDefinition(ctx context.Context, tx pgx.Tx, workspace, namespace, name string) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `
+		INSERT INTO definitions (workspace_id, namespace, name) VALUES ($1::uuid, $2, $3)
+		ON CONFLICT (workspace_id, namespace, name) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id::text`, workspace, namespace, name).Scan(&id)
+	return id, err
+}
+
 // store writes a checked definition as the next version of its workflow and
 // moves "live" to it. draft and via are set when the version comes from a
 // draft: the draft's id, and how it was published.
 func (e *Engine) store(ctx context.Context, tx pgx.Tx, def *spec.Definition, source, specJSON []byte, by, draft, via string) (int, error) {
-	var defID, versionID string
+	var versionID string
 	var version int
-	err := tx.QueryRow(ctx, `
-		INSERT INTO definitions (workspace_id, namespace, name) VALUES ($1::uuid, $2, $3)
-		ON CONFLICT (workspace_id, namespace, name) DO UPDATE SET name = EXCLUDED.name
-		RETURNING id::text`, e.workspace, def.Namespace, def.Name).Scan(&defID)
+	defID, err := lockDefinition(ctx, tx, e.workspace, def.Namespace, def.Name)
 	if err != nil {
 		return 0, err
 	}

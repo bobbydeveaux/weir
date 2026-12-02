@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -332,6 +333,21 @@ func TestASavedDraftNeverChanges(t *testing.T) {
 		t.Errorf("the other workflow's draft is now %v", still["state"])
 	}
 
+	// Replacing a draft closes it, so a proposer replaces its own and nobody
+	// else's. A writer may replace anyone's.
+	code, out = b.call(t, b.proposer2, "POST", "/v1/drafts", "", draft(filing, "file things my way", map[string]any{"replaces": second}))
+	if code != http.StatusForbidden || !strings.Contains(fmt.Sprint(out["error"]), "sam") {
+		t.Errorf("a proposer replacing another's draft = %d %v, want 403", code, out)
+	}
+	if _, still := b.call(t, b.reader, "GET", "/v1/drafts/"+second, "", ""); still["state"] != "open" {
+		t.Errorf("after another proposer tried to replace it, the draft is %v", still["state"])
+	}
+	third := b.save(t, b.writer, draft(filing, "file things, as the lead wants", map[string]any{"replaces": second}))
+	if _, was := b.call(t, b.reader, "GET", "/v1/drafts/"+second, "", ""); was["state"] != "superseded" || was["closed_by"] != "lead" {
+		t.Errorf("after a writer replaced it, the draft is %v, closed by %v", was["state"], was["closed_by"])
+	}
+	second = third
+
 	// The database refuses to change what was saved, or to delete it.
 	if _, err := b.pool.Exec(ctx, `UPDATE drafts SET source = 'changed' WHERE id = $1::uuid`, second); err == nil {
 		t.Error("a draft's YAML was changed with SQL")
@@ -486,6 +502,9 @@ func TestDraftsAreListedReadAndDiscarded(t *testing.T) {
 	if len(all) != 2 || all[0]["id"] != dropped || all[1]["id"] != kept {
 		t.Errorf("drafts = %v, want the two, newest first", all)
 	}
+	if code, out := b.call(t, b.reader, "GET", "/v1/drafts?state=opne", "", ""); code != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "superseded") {
+		t.Errorf("listing drafts in a state that does not exist = %d %v, want 400 naming the states", code, out)
+	}
 	open := b.list(t, b.reader, "/v1/drafts?state=open")
 	if len(open) != 1 || open[0]["id"] != kept || open[0]["description"] != "file things" {
 		t.Errorf("open drafts = %v", open)
@@ -499,5 +518,128 @@ func TestDraftsAreListedReadAndDiscarded(t *testing.T) {
 		if code, _ := b.call(t, b.writer, "GET", "/v1/drafts/"+id, "", ""); code != http.StatusNotFound {
 			t.Errorf("GET /v1/drafts/%s = %d, want 404", id, code)
 		}
+	}
+}
+
+// waiting blocks until n sessions are waiting for a lock another holds.
+func (b *draftBed) waiting(t *testing.T, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var found int
+		err := b.pool.QueryRow(context.Background(),
+			`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&found)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found >= n {
+			return
+		}
+	}
+	t.Fatalf("%d publishes never came to wait for the one in progress", n)
+}
+
+// A draft's checks and its publish are one step: nobody else's publish of the
+// same workflow, or of a prompt it adds, comes between them.
+func TestADraftPublishedAtTheSameMomentAsSomethingElseIsStale(t *testing.T) {
+	b := newDraftBed(t)
+	ctx := context.Background()
+	var acme string
+	if err := b.pool.QueryRow(ctx, `SELECT id::text FROM workspaces WHERE slug = 'acme'`).Scan(&acme); err != nil {
+		t.Fatal(err)
+	}
+
+	// Someone is part-way through publishing reply@1 when the draft, which
+	// holds its own reply@1, is published.
+	prompted := b.save(t, b.proposer, draft(fmt.Sprintf(answering, "reply@1"), "answer each message", replyPrompt))
+	tx, err := b.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `
+		WITH t AS (INSERT INTO templates (workspace_id, key) VALUES ($1::uuid, 'reply') RETURNING id)
+		INSERT INTO template_versions (template_id, version, body, body_hash, published_by)
+		SELECT id, 1, '{"user": "Not the draft''s."}'::jsonb, 'someone-elses', 'lead' FROM t`, acme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		code int
+		out  map[string]any
+	}
+	answers := make(chan answer, 2)
+	publish := func(id string) {
+		code, out := b.call(t, b.writer, "POST", "/v1/drafts/"+id+"/publish", "", "")
+		answers <- answer{code, out}
+	}
+	go publish(prompted)
+	b.waiting(t, 1)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-answers; got.code != http.StatusConflict || !strings.Contains(fmt.Sprint(got.out["error"]), "reply@1") {
+		t.Errorf("a draft published while its prompt's version was being taken = %d %v, want 409", got.code, got.out)
+	}
+	if defs := b.list(t, b.reader, "/v1/definitions"); len(defs) != 0 {
+		t.Errorf("the workflow went live naming someone else's prompt: %v", defs)
+	}
+	if _, reply := b.call(t, b.reader, "GET", "/v1/templates/reply", "", ""); len(reply["versions"].([]any)) != 1 {
+		t.Errorf("reply has the versions %v, want only the one that got there first", reply["versions"])
+	}
+
+	// Two drafts of one workflow, written against the same version, are
+	// published together: one goes live, and the other is out of date.
+	one := b.save(t, b.proposer, draft(filing, "file things", nil))
+	two := b.save(t, b.proposer2, draft(filing+"# another way\n", "file things another way", nil))
+	hold, err := b.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx)
+	if _, err := hold.Exec(ctx, `INSERT INTO definitions (workspace_id, namespace, name) VALUES ($1::uuid, 'support', 'filing')`, acme); err != nil {
+		t.Fatal(err)
+	}
+	var both sync.WaitGroup
+	for _, id := range []string{one, two} {
+		both.Add(1)
+		go func() { defer both.Done(); publish(id) }()
+	}
+	b.waiting(t, 2)
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	both.Wait()
+	first, second := <-answers, <-answers
+	if first.code > second.code {
+		first, second = second, first
+	}
+	if first.code != http.StatusCreated || second.code != http.StatusConflict {
+		t.Errorf("two drafts published together = %d %v and %d %v, want one 201 and one 409", first.code, first.out, second.code, second.out)
+	}
+	if _, live := b.call(t, b.reader, "GET", "/v1/definitions/support/filing", "", ""); live["version"] != float64(1) {
+		t.Errorf("the live version is %v, want 1: the second draft's reviewer never saw the first", live["version"])
+	}
+}
+
+func TestADraftSaysWhatItsWorkflowNames(t *testing.T) {
+	b := newDraftBed(t)
+	if code, out := b.call(t, b.writer, "PUT", "/v1/connections/tracker", "", `{"base_url": "https://tracker.example.com"}`); code >= 300 {
+		t.Fatalf("make the connection = %d %v", code, out)
+	}
+	// Written the way a reader's eye, or a pattern over the text, would miss.
+	flow := `
+weir: "0.1"
+namespace: support
+name: filing
+steps:
+  - { id: file, kind: deterministic, "handler": demo.file }
+hooks:
+  - { "connection": tracker, path: /done, on: [run.succeeded] }
+`
+	id := b.save(t, b.proposer, draft(flow, "file things and tell the tracker", nil))
+	_, read := b.call(t, b.reader, "GET", "/v1/drafts/"+id, "", "")
+	uses, _ := read["uses"].(map[string]any)
+	if fmt.Sprint(uses["handlers"]) != "[demo.file]" || fmt.Sprint(uses["connections"]) != "[tracker]" || fmt.Sprint(uses["prompts"]) != "[]" {
+		t.Errorf("the draft says it uses %v", uses)
 	}
 }

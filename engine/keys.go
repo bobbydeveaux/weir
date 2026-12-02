@@ -20,6 +20,15 @@ const (
 	RoleAdmin    = "admin"    // may also manage the workspace's keys
 )
 
+// roleRank orders the roles.
+var roleRank = map[string]int{RoleReader: 1, RoleProposer: 2, RoleWriter: 3, RoleAdmin: 4}
+
+// RoleAllows reports whether a key with the role have may do what needs the
+// role need. A role that is not one of the four allows nothing.
+func RoleAllows(have, need string) bool {
+	return roleRank[have] > 0 && roleRank[have] >= roleRank[need]
+}
+
 // ErrBadKey means a key is unknown or has been revoked.
 var ErrBadKey = errors.New("the API key is not valid")
 
@@ -32,7 +41,9 @@ type Key struct {
 	Role      string `json:"role"`
 	// ActAs lets the key name the person it is acting for. An application
 	// that has its own sign-in holds a key like this, and passes on who its
-	// user is. A key without it always acts as itself.
+	// user is. A key without it always acts as itself. Whatever such a key
+	// says is believed: a proposer's key with it can name any person, and so
+	// can close a draft as the person who saved it.
 	ActAs      bool       `json:"act_as"`
 	CreatedBy  string     `json:"created_by"`
 	CreatedAt  time.Time  `json:"created_at"`

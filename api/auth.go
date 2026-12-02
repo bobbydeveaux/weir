@@ -112,9 +112,9 @@ func refuse(p *principal, r *http.Request) string {
 		// check. A chat assistant's request says what it wants inside its
 		// body, so each tool checks the role itself.
 		return ""
-	case p.role == engine.RoleReader:
+	case !engine.RoleAllows(p.role, engine.RoleProposer):
 		return "this key can only read"
-	case p.role == engine.RoleProposer && !suggesting(r.URL.Path):
+	case !engine.RoleAllows(p.role, engine.RoleWriter) && !suggesting(r.URL.Path):
 		return "this key can read and save drafts, and nothing else: publishing needs a key with the writer role"
 	}
 	return ""

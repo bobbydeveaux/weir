@@ -28,6 +28,17 @@ A request to `/mcp` SHALL need what any API request needs: a key, or the sign-in
 - **WHEN** a key of `acme` saves a draft through `/mcp`, and a key of `globex` lists drafts through `/mcp`
 - **THEN** `globex` is shown none
 
+### Requirement: /mcp does not answer a web page that is not the console
+A request to `/mcp` that carries an `Origin` header SHALL be answered 403 unless the origin is that of the console named in `WEIR_CONSOLE_URL`. A request with no `Origin`, which is what an assistant that is not a web page sends, SHALL be answered as usual. Arguments that are not what a tool's schema asks for SHALL be answered as a tool error saying so.
+
+#### Scenario: A page on another site
+- **WHEN** a request to `/mcp` carries `Origin: https://elsewhere.example.com`
+- **THEN** the reply is 403, and no tool runs
+
+#### Scenario: An assistant
+- **WHEN** a request to `/mcp` carries no `Origin`
+- **THEN** it is answered
+
 ### Requirement: The tools write workflows and do nothing else
 `/mcp` SHALL offer exactly these tools: `weir_contract`, `weir_catalogue`, `weir_get_workflow`, `weir_get_template`, `weir_check_draft`, `weir_save_draft`, `weir_list_drafts`, `weir_get_draft`, `weir_publish_draft` and `weir_discard_draft`. No tool SHALL start a run, decide a task, or make or change a connection or a key.
 

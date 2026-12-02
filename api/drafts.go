@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 
@@ -47,7 +46,14 @@ func (s *server) reviewURL(r *http.Request, id string) string {
 // anyone may.
 func mayPublish(r *http.Request) bool {
 	p := principalOf(r)
-	return p == nil || p.role == engine.RoleWriter || p.role == engine.RoleAdmin
+	return p == nil || engine.RoleAllows(p.role, engine.RoleWriter)
+}
+
+// ownOnly reports whether whoever is asking may close only the drafts they
+// saved themselves: a proposer, who may suggest and may not decide.
+func ownOnly(r *http.Request) bool {
+	p := principalOf(r)
+	return p != nil && !engine.RoleAllows(p.role, engine.RoleWriter)
 }
 
 func (s *server) saveDraft(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +65,7 @@ func (s *server) saveDraft(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	in.Own = ownOnly(r)
 	saved, checked, err := s.in(r).SaveDraft(r.Context(), in, who)
 	if err != nil {
 		fail(w, err)
@@ -89,9 +96,12 @@ func (s *server) draft(w http.ResponseWriter, r *http.Request) {
 	out["review_url"] = s.reviewURL(r, r.PathValue("id"))
 	// What a reviewer should know before publishing: a loop with no limit,
 	// and parts that are accepted and not acted on.
-	out["warnings"], out["not_yet_enforced"] = []string{}, []string{}
+	// What it names is read from the parsed definition, as the checker reads
+	// it, so the page shows a connection however the YAML spells it.
+	out["warnings"], out["not_yet_enforced"], out["uses"] = []string{}, []string{}, spec.Uses{}
 	if source, ok := out["definition"].(string); ok {
 		if def, err := spec.Parse([]byte(source)); err == nil {
+			out["uses"] = def.Uses()
 			if w := def.Warnings(); w != nil {
 				out["warnings"] = w
 			}
@@ -122,13 +132,7 @@ func (s *server) discardDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A proposer may discard what it saved, and nobody else's.
-	p := principalOf(r)
-	own := p != nil && p.role == engine.RoleProposer
-	if err := s.in(r).DiscardDraft(r.Context(), r.PathValue("id"), who, own); err != nil {
-		if errors.Is(err, engine.ErrNotAllowed) {
-			reply(w, http.StatusForbidden, map[string]string{"error": err.Error()})
-			return
-		}
+	if err := s.in(r).DiscardDraft(r.Context(), r.PathValue("id"), who, ownOnly(r)); err != nil {
 		fail(w, err)
 		return
 	}

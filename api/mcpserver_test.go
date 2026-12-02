@@ -313,3 +313,54 @@ func TestAServerCanTakeDraftsOnlyOrSwitchMCPOff(t *testing.T) {
 		t.Errorf("/mcp on a server with MCP off = %d, want 404", code)
 	}
 }
+
+func TestWeirDoesNotAnswerAPageThatIsNotItsConsole(t *testing.T) {
+	b := newDraftBed(t)
+	ask := func(origin string) int {
+		req, _ := http.NewRequest("POST", b.url+"/mcp", strings.NewReader(`{"jsonrpc": "2.0", "id": 1, "method": "ping"}`))
+		req.Header.Set("Authorization", "Bearer "+b.reader)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// An assistant is not a page, and says no origin. The console is the one page allowed.
+	for origin, want := range map[string]int{"": 200, "https://weir.example.com": 200, "https://elsewhere.example.com": 403, "http://weir.example.com": 403, "null": 403} {
+		if got := ask(origin); got != want {
+			t.Errorf("a request from the page %q = %d, want %d", origin, got, want)
+		}
+	}
+}
+
+func TestAToolSaysWhenItsArgumentsAreNotWhatItAsksFor(t *testing.T) {
+	b := newDraftBed(t)
+	for _, name := range []string{"weir_get_draft", "weir_publish_draft", "weir_discard_draft"} {
+		said, _, failed := b.tool(t, b.writer, name, map[string]any{"id": 7})
+		if !failed || !strings.Contains(said, "arguments could not be read") {
+			t.Errorf("%s with a number for an id said %q", name, said)
+		}
+	}
+	if said, _, failed := b.tool(t, b.writer, "weir_list_drafts", map[string]any{"state": []string{"open"}}); !failed || !strings.Contains(said, "arguments could not be read") {
+		t.Errorf("weir_list_drafts with a list for a state said %q", said)
+	}
+	// A body that is JSON and names no method is not a request; one that is not JSON does not parse.
+	_, raw := b.raw(t, b.reader, "POST", "/mcp", "", `{"jsonrpc": "2.0", "id": 1}`)
+	if !strings.Contains(string(raw), "-32600") {
+		t.Errorf("a request with no method was answered %s, want -32600", raw)
+	}
+	if _, raw := b.raw(t, b.reader, "POST", "/mcp", "", `{not json`); !strings.Contains(string(raw), "-32700") {
+		t.Errorf("a body that is not JSON was answered %s, want -32700", raw)
+	}
+
+	// A proposer replaces only its own draft through chat, too.
+	_, saved, _ := b.tool(t, b.proposer, "weir_save_draft", map[string]any{"definition": filing, "description": "file things"})
+	said, _, failed := b.tool(t, b.proposer2, "weir_save_draft", map[string]any{"definition": filing, "description": "my way", "replaces": saved["id"]})
+	if !failed || !strings.Contains(said, "only your own") {
+		t.Errorf("a proposer replacing another's draft through chat said %q", said)
+	}
+}

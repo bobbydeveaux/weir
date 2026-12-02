@@ -151,7 +151,7 @@ When `WEIR_REQUIRE_ADMIN_KEY` is set and neither `WEIR_ADMIN_KEY` nor `WEIR_ADMI
 - **THEN** it exits with an error that names `WEIR_ADMIN_KEY_FILE` and says the file is empty
 
 ### Requirement: A proposer may suggest a workflow and nothing more
-A `proposer` SHALL read as a `reader` does, and SHALL also save a draft and discard a draft it saved itself. It MUST NOT publish a draft, a definition or a template, start a run, decide a task, or resume or cancel a run. A `writer` and an `admin` SHALL be able to do everything a `proposer` can, and to discard anyone's draft.
+A `proposer` SHALL read as a `reader` does, and SHALL also save a draft, and discard or replace a draft it saved itself. Whose draft it is SHALL be decided by the name the key acts as, so a `proposer` key that may name the person it acts for is trusted to name them truthfully. It MUST NOT publish a draft, a definition or a template, start a run, decide a task, or resume or cancel a run. A `writer` and an `admin` SHALL be able to do everything a `proposer` can, and to discard anyone's draft.
 
 #### Scenario: A proposer saves a draft
 - **WHEN** a key with the role `proposer` posts a valid draft to `/v1/drafts`

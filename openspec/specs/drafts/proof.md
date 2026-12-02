@@ -9,5 +9,6 @@ Which test proves each requirement. `make spec` checks that every requirement is
 | A draft names its new prompts at the versions they will get | `api/drafts_test.go:TestADraftNamesItsNewPromptsAtTheVersionsTheyWillGet` |
 | A saved draft never changes | `api/drafts_test.go:TestASavedDraftNeverChanges` |
 | A person publishes a draft | `api/drafts_test.go:TestAPersonPublishesADraft` |
-| A stale draft is not published | `api/drafts_test.go:TestAStaleDraftIsNotPublished` |
+| A stale draft is not published | `api/drafts_test.go:TestAStaleDraftIsNotPublished`, `api/drafts_test.go:TestADraftPublishedAtTheSameMomentAsSomethingElseIsStale` |
 | Drafts are listed, read and discarded | `api/drafts_test.go:TestDraftsAreListedReadAndDiscarded` |
+| A draft says what its workflow names | `api/drafts_test.go:TestADraftSaysWhatItsWorkflowNames` |
