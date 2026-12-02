@@ -98,42 +98,52 @@ func Unpack(r io.Reader, dir string) error {
 		if err != nil {
 			return fmt.Errorf("the archive could not be read: %w", err)
 		}
-		clean := path.Clean(h.Name)
-		if clean == "." {
-			continue
-		}
-		if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
-			return fmt.Errorf("the archive holds %q, which is outside the directory", h.Name)
-		}
-		target := filepath.Join(dir, filepath.FromSlash(clean))
-		mode := fs.FileMode(h.Mode).Perm()
-		switch h.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, mode|0o700); err != nil {
-				return err
-			}
-		case tar.TypeSymlink:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			if err := os.Symlink(h.Linkname, target); err != nil {
-				return err
-			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			file, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode|0o600)
-			if err != nil {
-				return err
-			}
-			if _, err := io.Copy(file, in); err != nil {
-				file.Close()
-				return err
-			}
-			if err := file.Close(); err != nil {
-				return err
-			}
+		if err := unpackEntry(in, h, dir); err != nil {
+			return err
 		}
 	}
+}
+
+// unpackEntry writes one entry of an archive under dir. Its contents, if it
+// is a file, are read from in. A name that would land outside dir is refused;
+// anything that is not a file, a directory or a link is left out.
+func unpackEntry(in io.Reader, h *tar.Header, dir string) error {
+	clean := path.Clean(h.Name)
+	if clean == "." {
+		return nil
+	}
+	if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
+		return fmt.Errorf("the archive holds %q, which is outside the directory", h.Name)
+	}
+	target := filepath.Join(dir, filepath.FromSlash(clean))
+	mode := fs.FileMode(h.Mode).Perm()
+	switch h.Typeflag {
+	case tar.TypeDir:
+		return os.MkdirAll(target, mode|0o700)
+	case tar.TypeSymlink:
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.Symlink(h.Linkname, target)
+	case tar.TypeReg:
+		return unpackFile(in, target, mode)
+	}
+	return nil
+}
+
+// unpackFile writes a file's contents, read from in, to target. It never
+// writes over a file that is already there.
+func unpackFile(in io.Reader, target string, mode fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode|0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(file, in); err != nil {
+		file.Close()
+		return err
+	}
+	return file.Close()
 }

@@ -67,19 +67,14 @@ var (
 func (a Auth) Check() error {
 	switch a.Kind {
 	case "", None:
-		if a.Secret != "" || a.Header != "" || a.Username != "" || a.App != "" {
+		if a.hasDetails() {
 			return errors.New("auth has a secret, a header, a user name or an app but no kind: set kind to bearer, header, basic or github-app")
 		}
 		return nil
 	case Bearer:
 	case Header:
-		if !headerName.MatchString(a.Header) {
-			return errors.New(`auth of kind header needs the header's name, such as "X-Api-Key"`)
-		}
-		// Weir sets these itself; a connection may not take them over.
-		switch strings.ToLower(a.Header) {
-		case "host", "content-type", "content-length", "idempotency-key":
-			return fmt.Errorf("auth may not use the %s header", a.Header)
+		if err := a.checkHeader(); err != nil {
+			return err
 		}
 	case Basic:
 		if a.Username == "" || strings.Contains(a.Username, ":") {
@@ -90,7 +85,7 @@ func (a Auth) Check() error {
 			return errors.New("auth of kind github-app needs app: the App's client id or App id, from its settings page on GitHub")
 		}
 	case IDToken:
-		if a.Secret != "" || a.Header != "" || a.Username != "" || a.App != "" {
+		if a.hasDetails() {
 			return errors.New("auth of kind id-token takes no secret: the server signs in as itself")
 		}
 		return nil
@@ -98,6 +93,25 @@ func (a Auth) Check() error {
 		return fmt.Errorf("auth kind %q is not one of none, bearer, header, basic, github-app, id-token", a.Kind)
 	}
 	return CheckRef(a.Secret)
+}
+
+// hasDetails reports whether a sets anything besides its kind.
+func (a Auth) hasDetails() bool {
+	return a.Secret != "" || a.Header != "" || a.Username != "" || a.App != ""
+}
+
+// checkHeader reports whether the header an auth of kind header sends is one
+// a connection may set.
+func (a Auth) checkHeader() error {
+	if !headerName.MatchString(a.Header) {
+		return errors.New(`auth of kind header needs the header's name, such as "X-Api-Key"`)
+	}
+	// Weir sets these itself; a connection may not take them over.
+	switch strings.ToLower(a.Header) {
+	case "host", "content-type", "content-length", "idempotency-key":
+		return fmt.Errorf("auth may not use the %s header", a.Header)
+	}
+	return nil
 }
 
 // CheckRef reports whether ref is a well-formed reference to a secret.
