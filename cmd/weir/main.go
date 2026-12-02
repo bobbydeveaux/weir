@@ -260,69 +260,9 @@ func (a *app) serve([]string) error {
 	}
 	defer done()
 
-	var r runner.Runner
-	decideWith := "scripted answers"
-	// modelFor chooses a step's model, and agentEnv names what an agent's
-	// container is given, when agents run in containers of their own.
-	var modelFor func(tier, model string) string
-	agentEnv := []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"}
-	switch cfg.Runner {
-	case config.RunnerCLI:
-		// Claude runs steps by default. A step with `tier: codex` goes to Codex,
-		// so one workflow can have one model write a change and another review it.
-		// An agent's command line sees almost none of this server's
-		// environment. WEIR_AGENT_ENV names what else to let through: the
-		// variables that send Claude to Bedrock or Vertex AI on the machine's
-		// own cloud identity, or to an AI gateway.
-		passed := names(a.getenv("WEIR_AGENT_ENV"))
-		models := map[string]string{"small": "haiku", "large": "opus"}
-		for tier, model := range pairs(a.getenv("WEIR_CLAUDE_MODELS")) {
-			models[tier] = model
-		}
-		claude := &runner.Claude{Models: models, ModelPrefix: a.getenv("WEIR_CLAUDE_MODEL_PREFIX"), Env: passed}
-		modelFor, agentEnv = claude.ModelFor, append(agentEnv, passed...)
-		// A shell for agents is off unless asked for. When it is on, it can
-		// never read the directory that holds workspaces' secrets.
-		claude.Shell = a.getenv("WEIR_AGENT_SHELL") == "on"
-		if dir := a.getenv("WEIR_SECRETS_DIR"); dir != "" {
-			claude.Hidden = append(claude.Hidden, dir)
-		}
-		// Codex reports tokens and no cost. Without prices it refuses a step
-		// that has a budget, because it could not tell when the budget was spent.
-		codex := &runner.Codex{
-			Model: a.getenv("WEIR_CODEX_MODEL"), Env: passed,
-			USDPerMillionIn: cfg.CodexUSDPerMTokIn, USDPerMillionOut: cfg.CodexUSDPerMTokOut,
-		}
-		// A decide step goes to the provider its workflow names. Steps that
-		// name none use Jev when it has a key, and Claude's small model otherwise.
-		router := runner.Router{
-			Default:  runner.ByTier{Default: claude, Tiers: map[string]runner.Runner{"codex": codex}},
-			Deciders: map[string]runner.Runner{"claude": claude, "codex": codex},
-		}
-		for service, env := range map[string]string{runner.ServiceJev: "WEIR_TYPESAFE_KEY", runner.ServiceGeminiDecision: "WEIR_GEMINI_API_KEY"} {
-			if key := a.getenv(env); key != "" {
-				// The address can be changed, to go through a gateway or a proxy.
-				router.Deciders[service] = &runner.Decisions{Service: service, Key: key, BaseURL: a.getenv(strings.TrimSuffix(env, "KEY") + "URL")}
-			} else {
-				router.Deciders[service] = runner.NotSetUp{Provider: service, Hint: "set " + env}
-			}
-		}
-		router.DecideDefault = a.getenv("WEIR_DECIDE_PROVIDER")
-		if router.DecideDefault == "" && a.getenv("WEIR_TYPESAFE_KEY") != "" {
-			router.DecideDefault = runner.ServiceJev
-		}
-		if _, ok := router.Deciders[router.DecideDefault]; router.DecideDefault != "" && !ok {
-			return fmt.Errorf("WEIR_DECIDE_PROVIDER is %q; it must be one of %s", router.DecideDefault, strings.Join(spec.DecideProviders, ", "))
-		}
-		decideWith = router.DecideDefault
-		if decideWith == "" {
-			decideWith = "claude"
-		}
-		r = router
-	case config.RunnerFake:
-		r = &runner.Fake{}
-	default:
-		return fmt.Errorf("the %s runner: %w", cfg.Runner, runner.ErrNotBuilt)
+	steps, err := a.chooseRunner(cfg)
+	if err != nil {
+		return err
 	}
 	public := a.getenv("WEIR_PUBLIC_URL")
 	if public == "" {
@@ -330,10 +270,145 @@ func (a *app) serve([]string) error {
 	}
 	// Agents on this machine reach their tools at the API's own address.
 	w := &worker.Worker{
-		Engine: eng, Runner: r, Handlers: a.reg, ID: "weir-serve", CallbackURL: public,
+		Engine: eng, Runner: steps.runner, Handlers: a.reg, ID: "weir-serve", CallbackURL: public,
 		ToolURL: "http://localhost" + cfg.HTTPAddr,
 	}
 
+	agents, err := a.placeAgents(w, cfg, steps)
+	if err != nil {
+		return err
+	}
+
+	closeFiles, err := a.openFiles(eng)
+	if err != nil {
+		return err
+	}
+	defer closeFiles()
+	if eng.MaxArchive, err = maxArchive(a.getenv("WEIR_AGENT_MAX_ARCHIVE_MB"), a.getenv("WEIR_BLOB_URL") != ""); err != nil {
+		return err
+	}
+
+	if err := mcpMode(a.getenv("WEIR_MCP")); err != nil {
+		return err
+	}
+	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: api.New(eng, a.reg, a.apiOptions(adminKey)...), ReadHeaderTimeout: 10 * time.Second}
+	working, err := works(a.getenv("WEIR_WORKER"))
+	if err != nil {
+		return err
+	}
+	if w.Concurrency, err = concurrency(a.getenv("WEIR_WORKER_CONCURRENCY")); err != nil {
+		return err
+	}
+	if !working {
+		agents = "by another server: this one only answers the API (WEIR_WORKER=off)"
+	}
+	errs := a.begin(srv, eng, w, working)
+	fmt.Fprintf(a.out, "weir is listening on %s with the %s runner; decisions use %s unless a step names a provider\n", cfg.HTTPAddr, cfg.Runner, steps.decideWith)
+	fmt.Fprintln(a.out, access(adminKey))
+	fmt.Fprintf(a.out, "files are kept in %s\n", eng.Files.Describe())
+	fmt.Fprintf(a.out, "agents run %s\n", agents)
+	if working {
+		fmt.Fprintf(a.out, "the worker runs up to %d steps at once\n", w.Concurrency)
+	}
+	return a.untilStopped(srv, errs)
+}
+
+// stepRunner is what runs ai and decide steps, and what serve needs to know
+// about it.
+type stepRunner struct {
+	runner runner.Runner
+	// decideWith names what answers a decide step that names no provider.
+	decideWith string
+	// modelFor chooses a step's model, and agentEnv names what an agent's
+	// container is given, when agents run in containers of their own.
+	modelFor func(tier, model string) string
+	agentEnv []string
+}
+
+// chooseRunner returns what runs ai and decide steps, as WEIR_RUNNER says.
+func (a *app) chooseRunner(cfg config.Config) (stepRunner, error) {
+	steps := stepRunner{decideWith: "scripted answers", agentEnv: []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"}}
+	switch cfg.Runner {
+	case config.RunnerCLI:
+		return a.commandLines(cfg, steps)
+	case config.RunnerFake:
+		steps.runner = &runner.Fake{}
+		return steps, nil
+	default:
+		return steps, fmt.Errorf("the %s runner: %w", cfg.Runner, runner.ErrNotBuilt)
+	}
+}
+
+// commandLines fills in steps for a server whose steps are run by the models'
+// own command lines.
+func (a *app) commandLines(cfg config.Config, steps stepRunner) (stepRunner, error) {
+	// Claude runs steps by default. A step with `tier: codex` goes to Codex,
+	// so one workflow can have one model write a change and another review it.
+	// An agent's command line sees almost none of this server's
+	// environment. WEIR_AGENT_ENV names what else to let through: the
+	// variables that send Claude to Bedrock or Vertex AI on the machine's
+	// own cloud identity, or to an AI gateway.
+	passed := names(a.getenv("WEIR_AGENT_ENV"))
+	models := map[string]string{"small": "haiku", "large": "opus"}
+	for tier, model := range pairs(a.getenv("WEIR_CLAUDE_MODELS")) {
+		models[tier] = model
+	}
+	claude := &runner.Claude{Models: models, ModelPrefix: a.getenv("WEIR_CLAUDE_MODEL_PREFIX"), Env: passed}
+	steps.modelFor, steps.agentEnv = claude.ModelFor, append(steps.agentEnv, passed...)
+	// A shell for agents is off unless asked for. When it is on, it can
+	// never read the directory that holds workspaces' secrets.
+	claude.Shell = a.getenv("WEIR_AGENT_SHELL") == "on"
+	if dir := a.getenv("WEIR_SECRETS_DIR"); dir != "" {
+		claude.Hidden = append(claude.Hidden, dir)
+	}
+	// Codex reports tokens and no cost. Without prices it refuses a step
+	// that has a budget, because it could not tell when the budget was spent.
+	codex := &runner.Codex{
+		Model: a.getenv("WEIR_CODEX_MODEL"), Env: passed,
+		USDPerMillionIn: cfg.CodexUSDPerMTokIn, USDPerMillionOut: cfg.CodexUSDPerMTokOut,
+	}
+	router, err := a.router(claude, codex)
+	if err != nil {
+		return steps, err
+	}
+	steps.decideWith = router.DecideDefault
+	if steps.decideWith == "" {
+		steps.decideWith = "claude"
+	}
+	steps.runner = router
+	return steps, nil
+}
+
+// router sends each step to the command line or the decision service that
+// is to run it.
+func (a *app) router(claude *runner.Claude, codex *runner.Codex) (runner.Router, error) {
+	// A decide step goes to the provider its workflow names. Steps that
+	// name none use Jev when it has a key, and Claude's small model otherwise.
+	router := runner.Router{
+		Default:  runner.ByTier{Default: claude, Tiers: map[string]runner.Runner{"codex": codex}},
+		Deciders: map[string]runner.Runner{"claude": claude, "codex": codex},
+	}
+	for service, env := range map[string]string{runner.ServiceJev: "WEIR_TYPESAFE_KEY", runner.ServiceGeminiDecision: "WEIR_GEMINI_API_KEY"} {
+		if key := a.getenv(env); key != "" {
+			// The address can be changed, to go through a gateway or a proxy.
+			router.Deciders[service] = &runner.Decisions{Service: service, Key: key, BaseURL: a.getenv(strings.TrimSuffix(env, "KEY") + "URL")}
+		} else {
+			router.Deciders[service] = runner.NotSetUp{Provider: service, Hint: "set " + env}
+		}
+	}
+	router.DecideDefault = a.getenv("WEIR_DECIDE_PROVIDER")
+	if router.DecideDefault == "" && a.getenv("WEIR_TYPESAFE_KEY") != "" {
+		router.DecideDefault = runner.ServiceJev
+	}
+	if _, ok := router.Deciders[router.DecideDefault]; router.DecideDefault != "" && !ok {
+		return router, fmt.Errorf("WEIR_DECIDE_PROVIDER is %q; it must be one of %s", router.DecideDefault, strings.Join(spec.DecideProviders, ", "))
+	}
+	return router, nil
+}
+
+// placeAgents sets w up to run agents where WEIR_AGENT_RUNNER says, and
+// returns the words that say where that is.
+func (a *app) placeAgents(w *worker.Worker, cfg config.Config, steps stepRunner) (string, error) {
 	// Where agents run. Beside this worker unless a launcher is named, in
 	// which case each runs in a container of its own, with every tool and
 	// nothing of Weir's but the token for its own step.
@@ -343,10 +418,10 @@ func (a *app) serve([]string) error {
 	case "docker":
 		image := a.getenv("WEIR_AGENT_IMAGE")
 		if image == "" {
-			return errors.New("WEIR_AGENT_RUNNER is docker, so WEIR_AGENT_IMAGE must name the image agents run in")
+			return "", errors.New("WEIR_AGENT_RUNNER is docker, so WEIR_AGENT_IMAGE must name the image agents run in")
 		}
-		launcher := &worker.Docker{Image: image, Env: agentEnv, Args: strings.Fields(a.getenv("WEIR_AGENT_DOCKER_ARGS"))}
-		w.Launcher, w.Model = launcher, modelFor
+		launcher := &worker.Docker{Image: image, Env: steps.agentEnv, Args: strings.Fields(a.getenv("WEIR_AGENT_DOCKER_ARGS"))}
+		w.Launcher, w.Model = launcher, steps.modelFor
 		// A container reaches a Weir on this machine by this name.
 		if w.AgentURL = a.getenv("WEIR_AGENT_URL"); w.AgentURL == "" {
 			w.AgentURL = "http://host.docker.internal" + cfg.HTTPAddr
@@ -355,7 +430,7 @@ func (a *app) serve([]string) error {
 	case "kubernetes":
 		image := a.getenv("WEIR_AGENT_IMAGE")
 		if image == "" || a.getenv("WEIR_AGENT_URL") == "" {
-			return errors.New("WEIR_AGENT_RUNNER is kubernetes, so WEIR_AGENT_IMAGE (the image agents run in) and WEIR_AGENT_URL (Weir's address inside the cluster) are both needed")
+			return "", errors.New("WEIR_AGENT_RUNNER is kubernetes, so WEIR_AGENT_IMAGE (the image agents run in) and WEIR_AGENT_URL (Weir's address inside the cluster) are both needed")
 		}
 		// The model's credential reaches an agent's pod from a Secret named
 		// here. Weir itself never reads it.
@@ -363,60 +438,58 @@ func (a *app) serve([]string) error {
 			Image: image, Namespace: a.getenv("WEIR_AGENT_NAMESPACE"), Secret: a.getenv("WEIR_AGENT_SECRET"),
 			ServiceAccount: a.getenv("WEIR_AGENT_SERVICE_ACCOUNT"), CPU: a.getenv("WEIR_AGENT_CPU"), Memory: a.getenv("WEIR_AGENT_MEMORY"),
 		}
-		w.Launcher, w.Model, w.AgentURL = launcher, modelFor, a.getenv("WEIR_AGENT_URL")
+		w.Launcher, w.Model, w.AgentURL = launcher, steps.modelFor, a.getenv("WEIR_AGENT_URL")
 		agents = "in " + launcher.Describe()
 	case "cloudrun":
 		// The job is made once by whoever runs Weir, with its image, its own
 		// service account and the model's credential. Weir only runs it.
 		job := a.getenv("WEIR_AGENT_JOB")
 		if job == "" || a.getenv("WEIR_AGENT_URL") == "" {
-			return errors.New("WEIR_AGENT_RUNNER is cloudrun, so WEIR_AGENT_JOB (the Cloud Run job agents run as) and WEIR_AGENT_URL (Weir's own address) are both needed")
+			return "", errors.New("WEIR_AGENT_RUNNER is cloudrun, so WEIR_AGENT_JOB (the Cloud Run job agents run as) and WEIR_AGENT_URL (Weir's own address) are both needed")
 		}
 		launcher := &worker.CloudRun{Job: job, Project: a.getenv("WEIR_AGENT_PROJECT"), Region: a.getenv("WEIR_AGENT_REGION")}
-		w.Launcher, w.Model, w.AgentURL = launcher, modelFor, a.getenv("WEIR_AGENT_URL")
+		w.Launcher, w.Model, w.AgentURL = launcher, steps.modelFor, a.getenv("WEIR_AGENT_URL")
 		agents = "in " + launcher.Describe()
 	default:
-		return fmt.Errorf("WEIR_AGENT_RUNNER is %q; it must be inline, docker, kubernetes or cloudrun", where)
+		return "", fmt.Errorf("WEIR_AGENT_RUNNER is %q; it must be inline, docker, kubernetes or cloudrun", where)
 	}
+	return agents, nil
+}
 
+// openFiles gives eng the place files are kept, and returns what to call
+// when the server stops.
+func (a *app) openFiles(eng *engine.Engine) (func(), error) {
 	// Files are kept in Postgres unless a bucket is named.
-	if address := a.getenv("WEIR_BLOB_URL"); address != "" {
-		if openBucket == nil {
-			return errors.New("WEIR_BLOB_URL is set, but this build of weir was made without bucket support (the nobuckets tag)")
-		}
-		files, err := openBucket(a.ctx, address)
-		if err != nil {
-			return fmt.Errorf("WEIR_BLOB_URL: %w", err)
-		}
-		defer files.Close()
-		eng.Files = files
-	} else {
+	address := a.getenv("WEIR_BLOB_URL")
+	if address == "" {
 		eng.Files = blob.NewPostgres(eng.Pool())
+		return func() {}, nil
 	}
-	if eng.MaxArchive, err = maxArchive(a.getenv("WEIR_AGENT_MAX_ARCHIVE_MB"), a.getenv("WEIR_BLOB_URL") != ""); err != nil {
-		return err
+	if openBucket == nil {
+		return nil, errors.New("WEIR_BLOB_URL is set, but this build of weir was made without bucket support (the nobuckets tag)")
 	}
-
-	access := "API keys are required"
-	if adminKey == "" {
-		access = "WARNING: no WEIR_ADMIN_KEY is set, so anyone who can reach this API can do anything"
-	}
-	if err := mcpMode(a.getenv("WEIR_MCP")); err != nil {
-		return err
-	}
-	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: api.New(eng, a.reg, a.apiOptions(adminKey)...), ReadHeaderTimeout: 10 * time.Second}
-	errs := make(chan error, 2)
-	working, err := works(a.getenv("WEIR_WORKER"))
+	files, err := openBucket(a.ctx, address)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("WEIR_BLOB_URL: %w", err)
 	}
-	if w.Concurrency, err = concurrency(a.getenv("WEIR_WORKER_CONCURRENCY")); err != nil {
-		return err
+	eng.Files = files
+	return func() { _ = files.Close() }, nil
+}
+
+// access says whether callers need a key, in the words serve prints.
+func access(adminKey string) string {
+	if adminKey == "" {
+		return "WARNING: no WEIR_ADMIN_KEY is set, so anyone who can reach this API can do anything"
 	}
+	return "API keys are required"
+}
+
+// begin starts the worker, when this server does the work, and the API. What
+// stops either is sent on the channel it returns.
+func (a *app) begin(srv *http.Server, eng *engine.Engine, w *worker.Worker, working bool) <-chan error {
+	errs := make(chan error, 2)
 	if working {
 		go func() { errs <- w.Run(a.ctx) }()
-	} else {
-		agents = "by another server: this one only answers the API (WEIR_WORKER=off)"
 	}
 	// Hear from Postgres when a run moves, so that streams send at once.
 	go func() { _ = eng.Listen(a.ctx) }()
@@ -425,14 +498,14 @@ func (a *app) serve([]string) error {
 			errs <- err
 		}
 	}()
-	fmt.Fprintf(a.out, "weir is listening on %s with the %s runner; decisions use %s unless a step names a provider\n", cfg.HTTPAddr, cfg.Runner, decideWith)
-	fmt.Fprintln(a.out, access)
-	fmt.Fprintf(a.out, "files are kept in %s\n", eng.Files.Describe())
-	fmt.Fprintf(a.out, "agents run %s\n", agents)
-	if working {
-		fmt.Fprintf(a.out, "the worker runs up to %d steps at once\n", w.Concurrency)
-	}
+	return errs
+}
 
+// untilStopped waits for the command to be stopped, or for the worker or the
+// API to stop by itself, and then shuts the API down. It returns what stopped
+// the worker or the API, if either did.
+func (a *app) untilStopped(srv *http.Server, errs <-chan error) error {
+	var err error
 	select {
 	case <-a.ctx.Done():
 	case err = <-errs:
@@ -557,41 +630,14 @@ func (a *app) connection(args []string) error {
 		return err
 	}
 	auth := engine.Auth{Kind: *kind, Secret: *secret, Header: *header, Username: *username, App: *app}
-	if *mcp {
-		// Ask the server what it offers now, signed in as the connection.
-		to := engine.Endpoint{Connection: pos[0], URL: pos[1], Workspace: *workspace, Auth: auth}
-		if err := auth.Check(); err != nil {
-			return err
-		}
-		tools, err := worker.DiscoverMCP(a.ctx, a.reg, to)
-		if err != nil {
-			return fmt.Errorf("the MCP server could not be asked for its tools: %w", err)
-		}
-		if err := eng.PutMCPConnection(a.ctx, pos[0], pos[1], *readOnly, auth, tools); err != nil {
-			return err
-		}
-		fmt.Fprintf(a.out, "connection %s points at the MCP server %s, which offers %d tool(s)\n", pos[0], pos[1], len(tools))
-	} else {
-		if err := eng.PutConnection(a.ctx, pos[0], pos[1], auth); err != nil {
-			return err
-		}
-		fmt.Fprintf(a.out, "connection %s points at %s\n", pos[0], pos[1])
+	to := engine.Endpoint{Connection: pos[0], URL: pos[1], Workspace: *workspace, Auth: auth}
+	if err := a.putConnection(eng, to, *mcp, *readOnly); err != nil {
+		return err
 	}
 	if *hookKind != "" {
 		hook := engine.Webhook{Kind: *hookKind, Secret: *hookSecret, Header: *hookHeader, EventHeader: *hookEvent}
-		if err := eng.SetWebhook(a.ctx, pos[0], hook); err != nil {
+		if err := a.receiveWebhooks(eng, to, hook); err != nil {
 			return err
-		}
-		if hook.Kind == engine.WebhookNone {
-			fmt.Fprintf(a.out, "it no longer receives webhooks\n")
-		} else {
-			found, readFrom := a.reg.SecretStatus(*workspace, hook.Secret)
-			state := "is set"
-			if !found {
-				state = "is NOT set yet; webhooks will be refused until it is"
-			}
-			fmt.Fprintf(a.out, "it receives %s webhooks at /v1/webhooks/%s/%s, checked with %s, read from %s, which %s\n",
-				hook.Kind, *workspace, pos[0], hook.Secret, readFrom, state)
 		}
 	}
 	if auth.Secret != "" {
@@ -603,6 +649,51 @@ func (a *app) connection(args []string) error {
 		}
 		fmt.Fprintf(a.out, "it signs in with %s, read from %s, which %s\n", auth.Secret, readFrom, state)
 	}
+	return nil
+}
+
+// putConnection stores the connection that to describes, and says where it
+// points. For an MCP server it stores the tools the server offers as well.
+func (a *app) putConnection(eng *engine.Engine, to engine.Endpoint, mcp, readOnly bool) error {
+	if !mcp {
+		if err := eng.PutConnection(a.ctx, to.Connection, to.URL, to.Auth); err != nil {
+			return err
+		}
+		fmt.Fprintf(a.out, "connection %s points at %s\n", to.Connection, to.URL)
+		return nil
+	}
+	// Ask the server what it offers now, signed in as the connection.
+	if err := to.Auth.Check(); err != nil {
+		return err
+	}
+	tools, err := worker.DiscoverMCP(a.ctx, a.reg, to)
+	if err != nil {
+		return fmt.Errorf("the MCP server could not be asked for its tools: %w", err)
+	}
+	if err := eng.PutMCPConnection(a.ctx, to.Connection, to.URL, readOnly, to.Auth, tools); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, "connection %s points at the MCP server %s, which offers %d tool(s)\n", to.Connection, to.URL, len(tools))
+	return nil
+}
+
+// receiveWebhooks stores how the connection's webhooks are signed, and says
+// where the third party is to send them and whether the secret is there yet.
+func (a *app) receiveWebhooks(eng *engine.Engine, to engine.Endpoint, hook engine.Webhook) error {
+	if err := eng.SetWebhook(a.ctx, to.Connection, hook); err != nil {
+		return err
+	}
+	if hook.Kind == engine.WebhookNone {
+		fmt.Fprintf(a.out, "it no longer receives webhooks\n")
+		return nil
+	}
+	found, readFrom := a.reg.SecretStatus(to.Workspace, hook.Secret)
+	state := "is set"
+	if !found {
+		state = "is NOT set yet; webhooks will be refused until it is"
+	}
+	fmt.Fprintf(a.out, "it receives %s webhooks at /v1/webhooks/%s/%s, checked with %s, read from %s, which %s\n",
+		hook.Kind, to.Workspace, to.Connection, hook.Secret, readFrom, state)
 	return nil
 }
 
