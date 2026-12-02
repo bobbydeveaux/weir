@@ -44,8 +44,10 @@ type AgentStart struct {
 // and reads back the result. Everything the result holds is treated as the
 // agent's word, and checked.
 func (w *Worker) isolated(ctx context.Context, work *engine.Work, req runner.RunRequest) (runner.RunResult, error) {
-	job := agent.Job{Step: req.Step, System: req.System, Prompt: req.Prompt, Schema: req.Schema, BudgetUSD: req.BudgetUSD,
-		Tools: req.Tools, Writes: req.Writes, Model: req.Model, Effort: req.Effort}
+	job := agent.Job{
+		Step: req.Step, System: req.System, Prompt: req.Prompt, Schema: req.Schema, BudgetUSD: req.BudgetUSD,
+		Tools: req.Tools, Writes: req.Writes, Model: req.Model, Effort: req.Effort,
+	}
 	if w.Model != nil {
 		job.Model = w.Model(req.Tier, req.Model)
 	}
@@ -198,9 +200,11 @@ func (d *Docker) Launch(ctx context.Context, start AgentStart) error {
 	if command == "" {
 		command = "docker"
 	}
-	args := []string{"run", "--rm", "--init",
+	args := []string{
+		"run", "--rm", "--init",
 		"--add-host", "host.docker.internal:host-gateway", // so a container can reach a Weir on this machine
-		"--env", "WEIR_URL", "--env", "WEIR_AGENT_TOKEN"}
+		"--env", "WEIR_URL", "--env", "WEIR_AGENT_TOKEN",
+	}
 	env := append(os.Environ(), "WEIR_URL="+start.URL, "WEIR_AGENT_TOKEN="+start.Token)
 	for _, name := range d.Env {
 		if _, ok := os.LookupEnv(name); ok {

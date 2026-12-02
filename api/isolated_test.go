@@ -53,6 +53,7 @@ func (c *boxed) Name() string { return "fake" }
 func (c *boxed) Decide(context.Context, runner.DecideRequest) (runner.DecideResult, error) {
 	return runner.DecideResult{}, nil
 }
+
 func (c *boxed) Run(ctx context.Context, req runner.RunRequest) (runner.RunResult, error) {
 	c.seen = req
 	res := runner.RunResult{Output: json.RawMessage(`{"ok": true}`), Usage: runner.Usage{Provider: "claude", Model: "haiku", CostUSD: 0.02, TokensIn: 10}}
@@ -123,8 +124,10 @@ func TestAnAgentInItsOwnContainerTalksOnlyToWeir(t *testing.T) {
 
 	model := &boxed{}
 	box := &container{agent: model}
-	w := &worker.Worker{Engine: eng, Handlers: reg, Launcher: box, AgentURL: srv.URL,
-		Runner: failing{}, Model: func(tier, m string) string { return "resolved-model" }}
+	w := &worker.Worker{
+		Engine: eng, Handlers: reg, Launcher: box, AgentURL: srv.URL,
+		Runner: failing{}, Model: func(tier, m string) string { return "resolved-model" },
+	}
 	runID := start()
 	drain(w)
 	v, err := eng.Run(ctx, runID)
@@ -334,6 +337,7 @@ func (failing) Name() string { return "cli" }
 func (failing) Decide(context.Context, runner.DecideRequest) (runner.DecideResult, error) {
 	return runner.DecideResult{}, errors.New("the worker's own runner was used")
 }
+
 func (failing) Run(context.Context, runner.RunRequest) (runner.RunResult, error) {
 	return runner.RunResult{}, errors.New("the worker's own runner was used")
 }
@@ -396,11 +400,15 @@ func TestAnAgentRunsInItsOwnContainerLive(t *testing.T) {
 		// As a Kubernetes Job instead. WEIR_TEST_KUBE_API is the API's address
 		// (for example what "kubectl proxy" prints), and the Secret named
 		// holds the model's credential.
-		launcher = &worker.Kubernetes{Image: image, API: api, Namespace: os.Getenv("WEIR_TEST_KUBE_NAMESPACE"),
-			Secret: os.Getenv("WEIR_TEST_KUBE_SECRET"), CPU: "1", Memory: "1Gi"}
+		launcher = &worker.Kubernetes{
+			Image: image, API: api, Namespace: os.Getenv("WEIR_TEST_KUBE_NAMESPACE"),
+			Secret: os.Getenv("WEIR_TEST_KUBE_SECRET"), CPU: "1", Memory: "1Gi",
+		}
 	}
-	w := &worker.Worker{Engine: eng, Handlers: reg, Runner: failing{}, AgentURL: address,
-		Launcher: launcher, Model: func(string, string) string { return "haiku" }}
+	w := &worker.Worker{
+		Engine: eng, Handlers: reg, Runner: failing{}, AgentURL: address,
+		Launcher: launcher, Model: func(string, string) string { return "haiku" },
+	}
 	if _, err := w.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}

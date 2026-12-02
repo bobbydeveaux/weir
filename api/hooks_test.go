@@ -3,7 +3,6 @@ package api_test
 import (
 	"context"
 	"encoding/json"
-	"github.com/bobbydeveaux/weir/internal/secrets"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/bobbydeveaux/weir/api"
 	"github.com/bobbydeveaux/weir/engine"
+	"github.com/bobbydeveaux/weir/internal/secrets"
 	"github.com/bobbydeveaux/weir/internal/testdb"
 	"github.com/bobbydeveaux/weir/runner"
 	"github.com/bobbydeveaux/weir/worker"

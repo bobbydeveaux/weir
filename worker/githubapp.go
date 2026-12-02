@@ -41,13 +41,17 @@ var (
 	GitHubCommit = map[string]string{"contents": "write", "pull_requests": "write", "metadata": "read"}
 	// GitHubChecks is enough to read a pull request's checks, their logs and
 	// how they stand on the base branch. It can write nothing.
-	GitHubChecks = map[string]string{"pull_requests": "read", "checks": "read", "statuses": "read", "actions": "read",
-		"contents": "read", "metadata": "read"}
+	GitHubChecks = map[string]string{
+		"pull_requests": "read", "checks": "read", "statuses": "read", "actions": "read",
+		"contents": "read", "metadata": "read",
+	}
 	// GitHubMerge is enough to read a pull request's checks and merge it. It
 	// reads the pull request with the query "github.checks" uses, so it must
 	// ask to read everything GitHubChecks does, actions included.
-	GitHubMerge = map[string]string{"pull_requests": "write", "contents": "write", "checks": "read", "statuses": "read",
-		"actions": "read", "metadata": "read"}
+	GitHubMerge = map[string]string{
+		"pull_requests": "write", "contents": "write", "checks": "read", "statuses": "read",
+		"actions": "read", "metadata": "read",
+	}
 )
 
 // githubTokens remembers tokens for a few minutes, in memory only, so that an

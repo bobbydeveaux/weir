@@ -83,7 +83,8 @@ func (e *Engine) fireSchedule(ctx context.Context) (bool, error) {
 			if list[index].Input != nil {
 				at := due.UTC().Format(time.RFC3339)
 				resolved, err := spec.Resolve(list[index].Input, spec.Scope{Event: map[string]any{
-					"type": "schedule", "id": at, "source": "schedule", "data": map[string]any{"at": at}}})
+					"type": "schedule", "id": at, "source": "schedule", "data": map[string]any{"at": at},
+				}})
 				if err != nil {
 					return fmt.Errorf("input: %w", err)
 				}
@@ -91,8 +92,10 @@ func (e *Engine) fireSchedule(ctx context.Context) (bool, error) {
 					return err
 				}
 			}
-			_, _, err := scoped.StartRun(ctx, StartRequest{Namespace: namespace, Name: name, Input: input, Requester: "schedule",
-				IdempotencyKey: fmt.Sprintf("schedule:%d:%d", index, due.Unix())})
+			_, _, err := scoped.StartRun(ctx, StartRequest{
+				Namespace: namespace, Name: name, Input: input, Requester: "schedule",
+				IdempotencyKey: fmt.Sprintf("schedule:%d:%d", index, due.Unix()),
+			})
 			return err
 		}()
 

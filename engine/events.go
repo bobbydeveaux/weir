@@ -124,16 +124,20 @@ func (e *Engine) Emit(ctx context.Context, ev Event, actor string) (*EventResult
 		t := Triggered{Namespace: c.namespace, Name: c.name}
 		if err == nil {
 			// The event's own id makes the run safe to ask for twice.
-			t.RunID, _, err = e.StartRun(ctx, StartRequest{Namespace: c.namespace, Name: c.name, Input: input,
-				Requester: actor, IdempotencyKey: "event:" + out.ID})
+			t.RunID, _, err = e.StartRun(ctx, StartRequest{
+				Namespace: c.namespace, Name: c.name, Input: input,
+				Requester: actor, IdempotencyKey: "event:" + out.ID,
+			})
 		}
 		if err != nil {
 			t.Error = err.Error()
 		}
 		out.Runs = append(out.Runs, t)
 	}
-	out.Resumed, err = e.resumeWaiting(ctx, inboundEvent{id: out.ID, typ: ev.Type, source: ev.Source, key: ev.ID,
-		sentBy: actor, data: string(ev.Data)})
+	out.Resumed, err = e.resumeWaiting(ctx, inboundEvent{
+		id: out.ID, typ: ev.Type, source: ev.Source, key: ev.ID,
+		sentBy: actor, data: string(ev.Data),
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -104,8 +104,10 @@ func (e *Engine) workspaceTool(ctx context.Context, workspace, name string) (*Wo
 	}
 	for _, t := range tools {
 		if t.Name == remote {
-			return &WorkspaceTool{Name: name, Description: t.Description, Class: t.Class, InputSchema: t.InputSchema,
-				Connection: connection, Remote: remote, Endpoint: ep}, nil
+			return &WorkspaceTool{
+				Name: name, Description: t.Description, Class: t.Class, InputSchema: t.InputSchema,
+				Connection: connection, Remote: remote, Endpoint: ep,
+			}, nil
 		}
 	}
 	return nil, fmt.Errorf("tool %s: %w", name, ErrNotFound)
@@ -140,8 +142,10 @@ func (e *Engine) WorkspaceTools(ctx context.Context) ([]WorkspaceTool, error) {
 			return nil, err
 		}
 		for _, t := range tools {
-			out = append(out, WorkspaceTool{Name: connection + "." + t.Name, Description: t.Description, Class: t.Class,
-				InputSchema: t.InputSchema, Connection: connection})
+			out = append(out, WorkspaceTool{
+				Name: connection + "." + t.Name, Description: t.Description, Class: t.Class,
+				InputSchema: t.InputSchema, Connection: connection,
+			})
 		}
 	}
 	return out, rows.Err()

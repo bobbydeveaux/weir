@@ -42,8 +42,11 @@ func ParseSchedule(expr string) (*Schedule, error) {
 		name     string
 		min, max int
 	}{
-		{&s.minute, parts[0], "minute", 0, 59}, {&s.hour, parts[1], "hour", 0, 23}, {&s.dom, parts[2], "day of month", 1, 31},
-		{&s.month, parts[3], "month", 1, 12}, {&s.dow, parts[4], "day of week", 0, 7},
+		{&s.minute, parts[0], "minute", 0, 59},
+		{&s.hour, parts[1], "hour", 0, 23},
+		{&s.dom, parts[2], "day of month", 1, 31},
+		{&s.month, parts[3], "month", 1, 12},
+		{&s.dow, parts[4], "day of week", 0, 7},
 	} {
 		if *f.into, err = parseField(f.text, f.min, f.max); err != nil {
 			return nil, fmt.Errorf("%s: %w", f.name, err)

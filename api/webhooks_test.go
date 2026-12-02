@@ -162,15 +162,18 @@ steps:
 
 	// A signed event that no trigger wants is received and starts nothing.
 	closed := `{"action": "closed", "number": 42}`
-	code, out = deliver(t, url, closed, map[string]string{"X-Hub-Signature-256": "sha256=" + sign(acmeSecret, closed),
-		"X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "d-2"})
+	code, out = deliver(t, url, closed, map[string]string{
+		"X-Hub-Signature-256": "sha256=" + sign(acmeSecret, closed),
+		"X-GitHub-Event":      "pull_request", "X-GitHub-Delivery": "d-2",
+	})
 	if code != http.StatusAccepted || out["started"] != 0.0 {
 		t.Errorf("a closed pull request = %d %v, want it received and nothing started", code, out)
 	}
 
 	// rival's own webhook works with rival's secret, and its events are rival's alone.
 	if code, _ := deliver(t, srv.URL+"/v1/webhooks/rival/github", body, map[string]string{
-		"X-Hub-Signature-256": "sha256=" + sign(rivalSecret, body), "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "d-1"}); code != http.StatusAccepted {
+		"X-Hub-Signature-256": "sha256=" + sign(rivalSecret, body), "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "d-1",
+	}); code != http.StatusAccepted {
 		t.Errorf("rival's own webhook = %d", code)
 	}
 	as(t, srv.URL, admin, "GET", "/v1/runs", "acme", "", "", &runs)
@@ -205,7 +208,8 @@ steps:
 	}
 	as(t, srv.URL, admin, "PUT", "/v1/connections/unset", "acme", "", `{"base_url": "http://x", "webhook": {"kind": "github", "secret": "env:NOT_SET"}}`, nil)
 	if code, _ := deliver(t, srv.URL+"/v1/webhooks/acme/unset", body, map[string]string{
-		"X-Hub-Signature-256": "sha256=" + sign("", body), "X-GitHub-Event": "pull_request"}); code != http.StatusServiceUnavailable {
+		"X-Hub-Signature-256": "sha256=" + sign("", body), "X-GitHub-Event": "pull_request",
+	}); code != http.StatusServiceUnavailable {
 		t.Errorf("a webhook whose secret is not set = %d, want 503", code)
 	}
 	as(t, srv.URL, admin, "PUT", "/v1/connections/github", "acme", "", `{"base_url": "https://api.github.com", "webhook": {"kind": "none"}}`, nil)

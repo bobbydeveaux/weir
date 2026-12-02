@@ -57,6 +57,7 @@ func (w *writer) Name() string { return "fake" }
 func (w *writer) Decide(context.Context, runner.DecideRequest) (runner.DecideResult, error) {
 	return runner.DecideResult{}, nil
 }
+
 func (w *writer) Run(_ context.Context, req runner.RunRequest) (runner.RunResult, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -107,8 +107,10 @@ func (e *Engine) takeEvent(ctx context.Context, tx pgx.Tx, att *attemptRow, ev i
 	if _, err := tx.Exec(ctx, `UPDATE event_waits SET event_id = $2::uuid WHERE attempt_id = $1::uuid`, att.id, ev.id); err != nil {
 		return err
 	}
-	output, err := json.Marshal(map[string]any{"type": ev.typ, "id": ev.key, "source": ev.source,
-		"sent_by": ev.sentBy, "data": json.RawMessage(ev.data)})
+	output, err := json.Marshal(map[string]any{
+		"type": ev.typ, "id": ev.key, "source": ev.source,
+		"sent_by": ev.sentBy, "data": json.RawMessage(ev.data),
+	})
 	if err != nil {
 		return err
 	}

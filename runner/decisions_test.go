@@ -33,8 +33,10 @@ func TestJevDecides(t *testing.T) {
 	srv := decisionServer(t, 200, `{"model":"jev-1.13.0","answers":{"decision":{"type":"choice","choice":"refund","confidence":0.97,
 		"probabilities":{"refund":0.97,"other":0.03}}},"usage":{"input_tokens":1000,"output_tokens":34}}`, &path, &header, &body)
 	d := &Decisions{Service: ServiceJev, Key: "k", BaseURL: srv.URL}
-	res, err := d.Decide(context.Background(), DecideRequest{System: "Route it.", Prompt: "I want my money back", Labels: []string{"refund", "other"},
-		Describe: map[string]string{"refund": "Wants money back"}})
+	res, err := d.Decide(context.Background(), DecideRequest{
+		System: "Route it.", Prompt: "I want my money back", Labels: []string{"refund", "other"},
+		Describe: map[string]string{"refund": "Wants money back"},
+	})
 	if err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
@@ -117,9 +119,13 @@ func TestRouterSendsADecisionToTheNamedProvider(t *testing.T) {
 	answer := func(label string) *Fake {
 		return &Fake{Decisions: map[string]DecideResult{"s": {Label: label, Confidence: 1}}}
 	}
-	r := Router{Default: answer("from-default"), DecideDefault: "jev",
-		Deciders: map[string]Runner{"jev": answer("from-jev"), "claude": answer("from-claude"),
-			"gemini-decision": NotSetUp{Provider: "gemini-decision", Hint: "set WEIR_GEMINI_API_KEY"}}}
+	r := Router{
+		Default: answer("from-default"), DecideDefault: "jev",
+		Deciders: map[string]Runner{
+			"jev": answer("from-jev"), "claude": answer("from-claude"),
+			"gemini-decision": NotSetUp{Provider: "gemini-decision", Hint: "set WEIR_GEMINI_API_KEY"},
+		},
+	}
 
 	for provider, want := range map[string]string{"": "from-jev", "claude": "from-claude", "jev": "from-jev"} {
 		res, err := r.Decide(context.Background(), DecideRequest{Step: "s", Provider: provider})
@@ -153,7 +159,8 @@ func TestDecisionsLive(t *testing.T) {
 			res, err := (&Decisions{Service: service, Key: key}).Decide(ctx, DecideRequest{
 				System: "You route support messages.",
 				Prompt: "Thanks, that fixed it!", Labels: []string{"quick", "considered"},
-				Describe: map[string]string{"quick": "Thanks or small talk", "considered": "Needs real work"}})
+				Describe: map[string]string{"quick": "Thanks or small talk", "considered": "Needs real work"},
+			})
 			if err != nil {
 				t.Fatalf("Decide: %v", err)
 			}

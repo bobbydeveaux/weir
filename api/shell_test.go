@@ -41,6 +41,7 @@ func (s *shellRunner) Name() string { return "fake" }
 func (s *shellRunner) Decide(context.Context, runner.DecideRequest) (runner.DecideResult, error) {
 	return runner.DecideResult{}, nil
 }
+
 func (s *shellRunner) Run(_ context.Context, req runner.RunRequest) (runner.RunResult, error) {
 	s.asked, s.calls = req.Shell, s.calls+1
 	if s.refuse {

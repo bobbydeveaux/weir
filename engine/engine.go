@@ -187,7 +187,7 @@ func (e *Engine) PublishTemplate(ctx context.Context, key string, body Template,
 }
 
 // publishTemplate stores the next version of a template within a transaction.
-// lockTemplate makes sure a prompt's row exists and holds it until the
+// LockTemplate makes sure a prompt's row exists and holds it until the
 // transaction ends, so that only one publish of the key happens at a time.
 // Whatever is read after it sees every version already published.
 func lockTemplate(ctx context.Context, tx pgx.Tx, workspace, key string) (string, error) {
@@ -377,7 +377,7 @@ func (e *Engine) validateOptions() spec.ValidateOptions {
 // references finds everything the definition names that does not exist: a
 // template, a connection, a tool, a schema that does not compile. Every
 // reference must resolve before a version is stored, so that a run cannot fail
-// later for a missing one. own holds the template references a draft supplies
+// later for a missing one. Own holds the template references a draft supplies
 // itself, which are not yet published.
 func (e *Engine) references(ctx context.Context, q querier, def *spec.Definition, own map[string]bool) []error {
 	var errs []error
@@ -445,7 +445,7 @@ func lockDefinition(ctx context.Context, tx pgx.Tx, workspace, namespace, name s
 }
 
 // store writes a checked definition as the next version of its workflow and
-// moves "live" to it. draft and via are set when the version comes from a
+// moves "live" to it. Draft and via are set when the version comes from a
 // draft: the draft's id, and how it was published.
 func (e *Engine) store(ctx context.Context, tx pgx.Tx, def *spec.Definition, source, specJSON []byte, by, draft, via string) (int, error) {
 	var versionID string
@@ -491,7 +491,7 @@ type StartRequest struct {
 	IdempotencyKey string
 }
 
-// StartRun starts a run and returns its id. created is false when an existing
+// StartRun starts a run and returns its id. Created is false when an existing
 // run with the same idempotency key was returned instead.
 func (e *Engine) StartRun(ctx context.Context, req StartRequest) (runID string, created bool, err error) {
 	if req.Requester == "" {

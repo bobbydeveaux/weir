@@ -124,10 +124,12 @@ func CallTool(ctx context.Context, eng *engine.Engine, reg *Registry, token, nam
 		// of the workspace this run belongs to, and nowhere else.
 		if remote, findErr := eng.ToolForRun(ctx, grant.RunID, name); findErr == nil {
 			server := MCPServer{Name: remote.Connection, URL: remote.Endpoint.URL, HTTP: mcpClient, reg: reg, to: remote.Endpoint}
-			t, ok = Tool{Description: remote.Description, InputSchema: remote.InputSchema, Class: remote.Class,
+			t, ok = Tool{
+				Description: remote.Description, InputSchema: remote.InputSchema, Class: remote.Class,
 				Handler: func(ctx context.Context, c Call) (json.RawMessage, error) {
 					return server.call(ctx, remote.Remote, c.Input)
-				}}, true
+				},
+			}, true
 		}
 	}
 	if !ok {
@@ -219,8 +221,12 @@ func RegisterHTTPTools(reg *Registry, eng *engine.Engine, client *http.Client) {
 			return json.Marshal(map[string]any{"status": resp.StatusCode, "body": body})
 		}
 	}
-	reg.RegisterTool("http.get", Tool{Class: engine.ToolRead, InputSchema: schema(false), Handler: do(http.MethodGet),
-		Description: "Fetch a path from a named connection with GET. Returns the status code and the body."})
-	reg.RegisterTool("http.post", Tool{Class: engine.ToolWrite, InputSchema: schema(true), Handler: do(http.MethodPost),
-		Description: "Send a JSON body to a path on a named connection with POST. Returns the status code and the body."})
+	reg.RegisterTool("http.get", Tool{
+		Class: engine.ToolRead, InputSchema: schema(false), Handler: do(http.MethodGet),
+		Description: "Fetch a path from a named connection with GET. Returns the status code and the body.",
+	})
+	reg.RegisterTool("http.post", Tool{
+		Class: engine.ToolWrite, InputSchema: schema(true), Handler: do(http.MethodPost),
+		Description: "Send a JSON body to a path on a named connection with POST. Returns the status code and the body.",
+	})
 }

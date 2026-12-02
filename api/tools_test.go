@@ -54,8 +54,10 @@ func toolSetup(ctx context.Context, t *testing.T) (*engine.Engine, *worker.Regis
 	reg.RegisterTool("orders.lookup", worker.Tool{
 		Class:       engine.ToolRead,
 		Description: "Look up an order by its id. Returns its status.",
-		InputSchema: map[string]any{"type": "object", "required": []string{"order"},
-			"properties": map[string]any{"order": map[string]any{"type": "string"}}},
+		InputSchema: map[string]any{
+			"type": "object", "required": []string{"order"},
+			"properties": map[string]any{"order": map[string]any{"type": "string"}},
+		},
 		Handler: func(_ context.Context, c worker.Call) (json.RawMessage, error) {
 			var in struct {
 				Order string `json:"order"`
@@ -67,10 +69,12 @@ func toolSetup(ctx context.Context, t *testing.T) (*engine.Engine, *worker.Regis
 			return json.RawMessage(`{"order": "A-17", "status": "shipped"}`), nil
 		},
 	})
-	reg.RegisterTool("orders.cancel", worker.Tool{Description: "Cancel an order.",
+	reg.RegisterTool("orders.cancel", worker.Tool{
+		Description: "Cancel an order.",
 		Handler: func(context.Context, worker.Call) (json.RawMessage, error) {
 			return json.RawMessage(`{"cancelled": true}`), nil
-		}})
+		},
+	})
 	eng.HandlerExists, eng.ToolClass = reg.Exists, reg.ToolClass
 
 	server := httptest.NewServer(api.New(eng, reg))
@@ -106,8 +110,10 @@ func TestAnAgentReachesOnlyTheToolsItsStepLists(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	eng, _, server := toolSetup(ctx, t)
-	runID, _, err := eng.StartRun(ctx, engine.StartRequest{Namespace: "shop", Name: "order-status", Requester: "alice",
-		Input: json.RawMessage(`{"order": "A-17"}`)})
+	runID, _, err := eng.StartRun(ctx, engine.StartRequest{
+		Namespace: "shop", Name: "order-status", Requester: "alice",
+		Input: json.RawMessage(`{"order": "A-17"}`),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,13 +262,17 @@ func TestAgentUsesAToolLive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	eng, reg, server := toolSetup(ctx, t)
-	runID, _, err := eng.StartRun(ctx, engine.StartRequest{Namespace: "shop", Name: "order-status", Requester: "alice",
-		Input: json.RawMessage(`{"order": "A-17"}`)})
+	runID, _, err := eng.StartRun(ctx, engine.StartRequest{
+		Namespace: "shop", Name: "order-status", Requester: "alice",
+		Input: json.RawMessage(`{"order": "A-17"}`),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &worker.Worker{Engine: eng, Handlers: reg, ToolURL: server.URL,
-		Runner: &runner.Claude{Models: map[string]string{"": "haiku"}, Bridge: []string{bin, "mcp"}}}
+	w := &worker.Worker{
+		Engine: eng, Handlers: reg, ToolURL: server.URL,
+		Runner: &runner.Claude{Models: map[string]string{"": "haiku"}, Bridge: []string{bin, "mcp"}},
+	}
 	if found, err := w.RunOnce(ctx); err != nil || !found {
 		t.Fatalf("RunOnce = %v, %v", found, err)
 	}

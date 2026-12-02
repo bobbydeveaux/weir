@@ -15,7 +15,7 @@ import (
 	"github.com/bobbydeveaux/weir/blob"
 )
 
-// Run puts a store through its paces. small is a store that accepts files of
+// Run puts a store through its paces. Small is a store that accepts files of
 // at most 1 KB, for checking that a file which is too large leaves nothing.
 func Run(t *testing.T, store, small blob.Store) {
 	t.Helper()
@@ -76,8 +76,10 @@ func Run(t *testing.T, store, small blob.Store) {
 	}
 
 	// A key cannot name anything outside the store.
-	for _, key := range []string{"", "/etc/passwd", "../outside", "acme/../rival/x", "acme//x", "acme/./x", "acme/x/", ".hidden", "a b",
-		"acme/..x", strings.Repeat("k", 600)} {
+	for _, key := range []string{
+		"", "/etc/passwd", "../outside", "acme/../rival/x", "acme//x", "acme/./x", "acme/x/", ".hidden", "a b",
+		"acme/..x", strings.Repeat("k", 600),
+	} {
 		if _, err := store.Put(ctx, key, strings.NewReader("x"), ""); err == nil {
 			t.Errorf("Put accepted the key %q", key)
 		}

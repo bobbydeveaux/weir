@@ -71,8 +71,10 @@ func TestAnExpressionCanFallBackWhenADecisionCarriesNoData(t *testing.T) {
 		"other data":   {map[string]any{"edited": []any{}}, "from-agent"},
 		"edited terms": {map[string]any{"terms": "from-person"}, "from-person"},
 	} {
-		steps := map[string]any{"validate": proposed["validate"],
-			"approve": map[string]any{"output": map[string]any{"outcome": "approved", "data": tc.data}}}
+		steps := map[string]any{
+			"validate": proposed["validate"],
+			"approve":  map[string]any{"output": map[string]any{"outcome": "approved", "data": tc.data}},
+		}
 		got, err := Eval(expr, Scope{Steps: steps})
 		if err != nil || got != tc.want {
 			t.Errorf("%s: got %v, %v; want %q", name, got, err, tc.want)

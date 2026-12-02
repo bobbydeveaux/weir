@@ -54,8 +54,10 @@ func TestAnAgentInAPreparedDirectoryReturnsOnlyWhatItChanged(t *testing.T) {
 		work(d)
 		return []byte(`{"result":"ok","structured_output":{"ok":true},"total_cost_usd":0.01}`), nil
 	}}
-	req := RunRequest{Prompt: "fix it", Schema: json.RawMessage(`{"type":"object"}`),
-		Workspace: &Workspace{Prepare: repo}, Writes: &WriteLimit{MaxFiles: 10, MaxBytes: 1 << 20}}
+	req := RunRequest{
+		Prompt: "fix it", Schema: json.RawMessage(`{"type":"object"}`),
+		Workspace: &Workspace{Prepare: repo}, Writes: &WriteLimit{MaxFiles: 10, MaxBytes: 1 << 20},
+	}
 	res, err := c.Run(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -147,8 +149,10 @@ func TestAPassThatKeepsNothingAndItsEffort(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(d, "notes.txt"), []byte("x"), 0o600)
 		return []byte(`{"result":"ok","structured_output":{"ok":true},"total_cost_usd":0.01}`), nil
 	}
-	req := RunRequest{Prompt: "assess it", Effort: "high", Schema: json.RawMessage(`{"type":"object"}`),
-		Workspace: &Workspace{Prepare: repo, Discard: true}, Writes: &WriteLimit{MaxFiles: 1, MaxBytes: 10}}
+	req := RunRequest{
+		Prompt: "assess it", Effort: "high", Schema: json.RawMessage(`{"type":"object"}`),
+		Workspace: &Workspace{Prepare: repo, Discard: true}, Writes: &WriteLimit{MaxFiles: 1, MaxBytes: 10},
+	}
 	for _, c := range []*Claude{{run: run}, {run: run, Unrestricted: true}} {
 		res, err := c.Run(context.Background(), req)
 		if err != nil {

@@ -520,19 +520,25 @@ func (w *Worker) execute(ctx context.Context, work *engine.Work) error {
 func (w *Worker) deterministic(ctx context.Context, work *engine.Work) error {
 	h, ok := w.Handlers.get(work.Step.Handler)
 	if !ok {
-		return w.Engine.Fail(ctx, work.Token, engine.Failure{Type: "handler_missing",
-			Message: "handler " + work.Step.Handler + " is not registered on this worker", Actor: w.ID})
+		return w.Engine.Fail(ctx, work.Token, engine.Failure{
+			Type:    "handler_missing",
+			Message: "handler " + work.Step.Handler + " is not registered on this worker", Actor: w.ID,
+		})
 	}
-	out, err := h(ctx, Call{Input: work.Input, IdempotencyKey: work.IdempotencyKey, RunID: work.RunID, Step: work.Step.ID,
-		Tries: work.Deferred, Waited: work.Waited})
+	out, err := h(ctx, Call{
+		Input: work.Input, IdempotencyKey: work.IdempotencyKey, RunID: work.RunID, Step: work.Step.ID,
+		Tries: work.Deferred, Waited: work.Waited,
+	})
 	var wait notYetError
 	if errors.As(err, &wait) {
 		return w.Engine.Defer(ctx, work.Token, wait.after)
 	}
 	if err != nil {
 		var perm permanent
-		return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, engine.Failure{Type: "handler_failed", Message: err.Error(),
-			Retryable: !errors.As(err, &perm), Actor: w.ID})
+		return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, engine.Failure{
+			Type: "handler_failed", Message: err.Error(),
+			Retryable: !errors.As(err, &perm), Actor: w.ID,
+		})
 	}
 	return w.Engine.Complete(ctx, work.Token, engine.Result{Output: out, Actor: w.ID})
 }
@@ -573,8 +579,10 @@ func (w *Worker) ai(ctx context.Context, work *engine.Work) error {
 	// the call may spend what the step and the run have left, and no more.
 	allowed, limited, of := allowance(work)
 	if limited && allowed < cent {
-		return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, engine.Failure{Type: "budget_exceeded",
-			Message: "no model call was made: nothing is left of " + of, Actor: w.ID})
+		return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, engine.Failure{
+			Type:    "budget_exceeded",
+			Message: "no model call was made: nothing is left of " + of, Actor: w.ID,
+		})
 	}
 	if limited {
 		req.BudgetUSD = allowed
@@ -594,8 +602,10 @@ func (w *Worker) ai(ctx context.Context, work *engine.Work) error {
 	for _, ref := range st.Files {
 		files, err := w.files(ctx, work, ref)
 		if err != nil {
-			return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, engine.Failure{Type: "file_unavailable",
-				Message: err.Error(), Retryable: true, Actor: w.ID})
+			return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, engine.Failure{
+				Type:    "file_unavailable",
+				Message: err.Error(), Retryable: true, Actor: w.ID,
+			})
 		}
 		req.Files = append(req.Files, files...)
 	}
@@ -605,8 +615,10 @@ func (w *Worker) ai(ctx context.Context, work *engine.Work) error {
 	if ws := st.Workspace; ws != nil {
 		prepare, ok := w.Handlers.workspace(ws.Handler)
 		if !ok {
-			return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, engine.Failure{Type: "workspace_unavailable",
-				Message: fmt.Sprintf("nothing is registered on this worker to prepare a directory as %q", ws.Handler), Actor: w.ID})
+			return w.Engine.Fail(context.WithoutCancel(ctx), work.Token, engine.Failure{
+				Type:    "workspace_unavailable",
+				Message: fmt.Sprintf("nothing is registered on this worker to prepare a directory as %q", ws.Handler), Actor: w.ID,
+			})
 		}
 		call := Call{Input: work.Input, IdempotencyKey: work.IdempotencyKey, RunID: work.RunID, Step: st.ID}
 		req.Workspace = &runner.Workspace{Prepare: func(ctx context.Context, dir string) (runner.Prepared, error) {
@@ -650,20 +662,26 @@ func (w *Worker) ai(ctx context.Context, work *engine.Work) error {
 	if err != nil && (errors.Is(err, runner.ErrBudget) || limited && res.Usage.CostUSD >= allowed-cent) {
 		// The call was stopped at its limit, or failed having spent all it
 		// was allowed. Another attempt would have nothing left to spend.
-		return w.Engine.Fail(done, work.Token, engine.Failure{Type: "budget_exceeded",
+		return w.Engine.Fail(done, work.Token, engine.Failure{
+			Type: "budget_exceeded",
 			Message: fmt.Sprintf("the call failed after spending $%.2f of the $%.2f it was allowed by %s: %s",
 				res.Usage.CostUSD, allowed, of, err),
-			Actor: w.ID, CostUSD: res.Usage.CostUSD}, call)
+			Actor: w.ID, CostUSD: res.Usage.CostUSD,
+		}, call)
 	}
 	if err != nil {
-		return w.Engine.Fail(done, work.Token, engine.Failure{Type: "runner_failed", Message: err.Error(),
-			Retryable: true, Actor: w.ID, CostUSD: res.Usage.CostUSD}, call)
+		return w.Engine.Fail(done, work.Token, engine.Failure{
+			Type: "runner_failed", Message: err.Error(),
+			Retryable: true, Actor: w.ID, CostUSD: res.Usage.CostUSD,
+		}, call)
 	}
 	if limited && res.Usage.CostUSD > allowed {
 		// A runner that cannot stop itself is caught here, after the money has gone.
-		return w.Engine.Fail(done, work.Token, engine.Failure{Type: "budget_exceeded",
+		return w.Engine.Fail(done, work.Token, engine.Failure{
+			Type:    "budget_exceeded",
 			Message: fmt.Sprintf("the call spent $%.2f, and was allowed $%.2f by %s", res.Usage.CostUSD, allowed, of),
-			Actor:   w.ID, CostUSD: res.Usage.CostUSD}, call)
+			Actor:   w.ID, CostUSD: res.Usage.CostUSD,
+		}, call)
 	}
 	// What the agent wrote is kept before the step completes, and recorded as
 	// part of completing it. If the step does not complete, it is dropped.
@@ -675,13 +693,17 @@ func (w *Worker) ai(ctx context.Context, work *engine.Work) error {
 	}
 	// One change to a path the step may not touch, and nothing is kept.
 	if why := st.Writes.Refuse(paths); why != "" {
-		return w.Engine.Fail(done, work.Token, engine.Failure{Type: "path_forbidden", Message: why,
-			Retryable: true, Actor: w.ID, CostUSD: res.Usage.CostUSD}, call)
+		return w.Engine.Fail(done, work.Token, engine.Failure{
+			Type: "path_forbidden", Message: why,
+			Retryable: true, Actor: w.ID, CostUSD: res.Usage.CostUSD,
+		}, call)
 	}
 	kept, err := w.Engine.KeepFiles(done, work.RunID, produced)
 	if err != nil {
-		return w.Engine.Fail(done, work.Token, engine.Failure{Type: "files_not_kept", Message: err.Error(),
-			Retryable: true, Actor: w.ID, CostUSD: res.Usage.CostUSD}, call)
+		return w.Engine.Fail(done, work.Token, engine.Failure{
+			Type: "files_not_kept", Message: err.Error(),
+			Retryable: true, Actor: w.ID, CostUSD: res.Usage.CostUSD,
+		}, call)
 	}
 	err = w.Engine.Complete(done, work.Token, engine.Result{Output: res.Output, Actor: w.ID, Calls: []engine.AICall{call}, Files: kept})
 	if err != nil {
@@ -697,7 +719,7 @@ const cent = 0.01
 
 // allowance is the most one model call of this attempt may spend: what the
 // step's budget has left after its earlier attempts, or what the run has
-// left, whichever is less. limited is false when neither has a budget, and
+// left, whichever is less. Limited is false when neither has a budget, and
 // of names the budget that set the figure, for a person to read.
 func allowance(work *engine.Work) (usd float64, limited bool, of string) {
 	if b := work.Step.Budget; b != nil && b.USD > 0 {
@@ -737,10 +759,12 @@ func (w *Worker) files(ctx context.Context, work *engine.Work, ref spec.FileRef)
 func (w *Worker) call(work *engine.Work, ref, system, prompt, response string, u runner.Usage, err error) engine.AICall {
 	key, version, _ := spec.TemplateRef(ref)
 	sum := sha256.Sum256([]byte(system + "\n" + prompt))
-	c := engine.AICall{Runner: w.Runner.Name(), Provider: u.Provider, Model: u.Model, TemplateKey: key, TemplateVersion: version,
+	c := engine.AICall{
+		Runner: w.Runner.Name(), Provider: u.Provider, Model: u.Model, TemplateKey: key, TemplateVersion: version,
 		PromptHash: hex.EncodeToString(sum[:]), TokensIn: u.TokensIn, TokensOut: u.TokensOut,
 		CostUSD: u.CostUSD, CostEstimated: u.CostEstimated, Duration: u.Duration,
-		Prompt: strings.TrimSpace("SYSTEM:\n" + system + "\n\nUSER:\n" + prompt), Response: response}
+		Prompt: strings.TrimSpace("SYSTEM:\n" + system + "\n\nUSER:\n" + prompt), Response: response,
+	}
 	if c.Provider == "" {
 		c.Provider = "unknown"
 	}
@@ -785,9 +809,11 @@ func (w *Worker) external(ctx context.Context, work *engine.Work) error {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
-		return w.Engine.Fail(ctx, work.Token, engine.Failure{Type: "call_failed",
+		return w.Engine.Fail(ctx, work.Token, engine.Failure{
+			Type:      "call_failed",
 			Message:   fmt.Sprintf("%s %s returned %d%s", method, st.Call.Path, resp.StatusCode, reason(body)),
-			Retryable: resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests, Actor: w.ID})
+			Retryable: resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests, Actor: w.ID,
+		})
 	}
 
 	if st.Resume == "callback" || st.Resume == spec.ResumeEvent {

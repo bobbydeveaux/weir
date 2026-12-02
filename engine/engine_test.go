@@ -47,8 +47,10 @@ func newHarness(t *testing.T) *harness {
 	reg := worker.NewRegistry()
 	eng.HandlerExists = reg.Exists
 	fake := &runner.Fake{Decisions: map[string]runner.DecideResult{}, Outputs: map[string][]json.RawMessage{}, Errors: map[string]error{}}
-	w := &worker.Worker{Engine: eng, Runner: fake, Handlers: reg, ID: "test-worker", Lease: 5 * time.Second,
-		CallbackURL: "http://weir.test", PollEvery: 5 * time.Millisecond}
+	w := &worker.Worker{
+		Engine: eng, Runner: fake, Handlers: reg, ID: "test-worker", Lease: 5 * time.Second,
+		CallbackURL: "http://weir.test", PollEvery: 5 * time.Millisecond,
+	}
 	return &harness{t: t, ctx: ctx, pool: pool, eng: eng, worker: w, fake: fake, reg: reg}
 }
 

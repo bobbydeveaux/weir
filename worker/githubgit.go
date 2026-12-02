@@ -73,7 +73,7 @@ func (r *Registry) gitToken(ctx context.Context, client *http.Client, to engine.
 	return "", fmt.Errorf("connection %s signs in with %s, which git cannot use: use a GitHub App or a bearer token", to.Connection, to.Auth.Kind)
 }
 
-// git runs one git command in dir. token, when set, is sent to remote and
+// git runs one git command in dir. Token, when set, is sent to remote and
 // nowhere else.
 func git(ctx context.Context, token, remote, dir string, args ...string) (string, error) {
 	config := [][2]string{
@@ -90,8 +90,10 @@ func git(ctx context.Context, token, remote, dir string, args ...string) (string
 		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 		config = append(config, [2]string{"http." + strings.TrimSuffix(remote, ".git") + ".git.extraheader", "AUTHORIZATION: basic " + basic})
 	}
-	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "LANG=C", "GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_COUNT=" + strconv.Itoa(len(config))}
+	env := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "LANG=C", "GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_COUNT=" + strconv.Itoa(len(config)),
+	}
 	for i, kv := range config {
 		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]))
 	}

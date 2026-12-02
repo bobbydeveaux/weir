@@ -1,6 +1,6 @@
 # Go quality tooling: lint, vulnerability check, complexity gate and SQL lint
 
-Plan, 2 December 2026. **Stage 1 is built** (#174): the files under "The files to add" are in the repository as written here, and the agent hook is wired in. The later stages are not. The plan is #171; building it is #172, a stage at a time.
+Plan, 2 December 2026. **Stages 1 to 3 are built** (#174, #175, #176): the files under "The files to add" are in the repository as written here, and the agent hook is wired in. The correctness and mechanical findings are fixed, and the code is formatted with gofumpt and gci. The later stages are not built. The plan is #171; building it is #172, a stage at a time.
 
 Today CI checks that the Go is `gofmt`-formatted, that `go vet` is happy, and that every test passes against Postgres. Nothing checks naming, doc comments or error handling beyond that, whether a known vulnerability is reachable from the code, how complex a function has grown, or the SQL. Agents write much of Weir, and an agent follows a style guide more reliably when a tool tells it where it has strayed than when a prompt asks it to.
 
@@ -450,7 +450,7 @@ check: ## What CI runs: formatting, vet, lint, vulnerabilities, the SQL and ever
 ```
 
 - `make check` gains `lint`, `vuln` and `sqllint` in stage 1, and `pulse` in stage 6, once the gate passes. Until then `make pulse` is there to run by hand.
-- `make fmt` stays `gofmt -w .` until stage 3, then becomes `./scripts/go-tool golangci-lint fmt ./...` (gofumpt and gci), and the formatting line in `check` becomes `./scripts/go-tool golangci-lint fmt --diff ./...`.
+- `make fmt` stayed `gofmt -w .` until stage 3. It is now `./scripts/go-tool golangci-lint fmt ./...` (gofumpt and gci), and the formatting line in `check` is `./scripts/go-tool golangci-lint fmt --diff ./...`. In CI the formatting check moved from the `check` job to the `lint` job, which has the tool built.
 - `make vuln` uses the Go on your `PATH`, so on a laptop it reports for the Go you have. CI uses the newest 1.26 release.
 - The first run of each target builds its tool into `bin/tools/` (about a minute for golangci-lint); after that it starts at once.
 

@@ -35,8 +35,6 @@ jobs:
           # (golang:1.26-bookworm). go.mod's "go 1.26.0" stays the minimum.
           go-version: "1.26"
           check-latest: true
-      - name: Formatting
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: Vet
         run: go vet ./...
       - name: Tests
@@ -65,7 +63,11 @@ jobs:
         with:
           path: bin/tools
           key: go-tools-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('scripts/go-tool') }}
+      - name: Formatting (gofumpt and gci, the whole codebase)
+        run: |
+          ./scripts/go-tool golangci-lint fmt --diff ./... || { echo "Formatting needed. Run make fmt"; exit 1; }
       - name: golangci-lint (new code only)
+        if: ${{ !cancelled() }}
         run: make lint
       - name: govulncheck (reachable vulnerabilities)
         if: ${{ !cancelled() }}

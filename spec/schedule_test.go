@@ -49,8 +49,10 @@ func TestASchedulePicksTheRightNextTime(t *testing.T) {
 	if s, _ := ParseSchedule("0 0 30 2 *"); !s.Next(at("2026-11-17 10:00")).IsZero() {
 		t.Error("30 February was given a next time")
 	}
-	for _, bad := range []string{"", "* * * *", "* * * * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 8",
-		"a * * * *", "*/0 * * * *", "5-1 * * * *", "1- * * * *", "every morning"} {
+	for _, bad := range []string{
+		"", "* * * *", "* * * * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 8",
+		"a * * * *", "*/0 * * * *", "5-1 * * * *", "1- * * * *", "every morning",
+	} {
 		if _, err := ParseSchedule(bad); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}

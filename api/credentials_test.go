@@ -209,8 +209,10 @@ func TestAConnectionSignsEveryCallAndNeverKeepsTheSecret(t *testing.T) {
 	}
 
 	// The value is nowhere Weir keeps or shows things.
-	for _, path := range []string{"/v1/connections", "/v1/registry", "/v1/runs/" + second.ID, "/v1/runs/" + second.ID + "/record",
-		"/v1/runs/" + started.ID + "/record", "/v1/events"} {
+	for _, path := range []string{
+		"/v1/connections", "/v1/registry", "/v1/runs/" + second.ID, "/v1/runs/" + second.ID + "/record",
+		"/v1/runs/" + started.ID + "/record", "/v1/events",
+	} {
 		req, _ := http.NewRequest("GET", srv.URL+path, nil)
 		req.Header.Set(api.WorkspaceHeader, "acme")
 		resp, err := http.DefaultClient.Do(req)

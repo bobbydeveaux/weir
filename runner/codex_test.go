@@ -34,8 +34,10 @@ func TestCodexRunReturnsTheAnswerAndUsage(t *testing.T) {
 	var stdin string
 	c := fakeCodex(`{"verdict": "approve"}`, codexEvents, &args, &stdin)
 	c.USDPerMillionIn, c.USDPerMillionOut = 2, 10
-	res, err := c.Run(context.Background(), RunRequest{System: "review carefully", Prompt: "review this diff",
-		Schema: json.RawMessage(`{"type":"object"}`)})
+	res, err := c.Run(context.Background(), RunRequest{
+		System: "review carefully", Prompt: "review this diff",
+		Schema: json.RawMessage(`{"type":"object"}`),
+	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -60,8 +62,10 @@ func TestCodexRunReturnsTheAnswerAndUsage(t *testing.T) {
 func TestCodexIsLockedDown(t *testing.T) {
 	args := codexArgs("gpt-test", "/work", "/s.json", "/out.txt")
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--sandbox read-only", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-		"--disable shell_tool", "--disable browser_use", "--disable computer_use", "--disable plugins", "--model gpt-test"} {
+	for _, want := range []string{
+		"--sandbox read-only", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+		"--disable shell_tool", "--disable browser_use", "--disable computer_use", "--disable plugins", "--model gpt-test",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("args are missing %q: %s", want, joined)
 		}

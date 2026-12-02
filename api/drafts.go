@@ -72,13 +72,17 @@ func (s *server) saveDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if saved == nil {
-		reply(w, http.StatusBadRequest, map[string]any{"error": "the draft was not saved: it would not publish as it stands",
-			"problems": checked.Problems, "warnings": checked.Warnings, "not_yet_enforced": checked.Unsupported})
+		reply(w, http.StatusBadRequest, map[string]any{
+			"error":    "the draft was not saved: it would not publish as it stands",
+			"problems": checked.Problems, "warnings": checked.Warnings, "not_yet_enforced": checked.Unsupported,
+		})
 		return
 	}
-	reply(w, http.StatusCreated, map[string]any{"id": saved.ID, "state": saved.State, "namespace": saved.Namespace, "name": saved.Name,
+	reply(w, http.StatusCreated, map[string]any{
+		"id": saved.ID, "state": saved.State, "namespace": saved.Namespace, "name": saved.Name,
 		"based_on_version": saved.BasedOn, "review_url": s.reviewURL(r, saved.ID), "may_publish": mayPublish(r),
-		"warnings": checked.Warnings, "not_yet_enforced": checked.Unsupported})
+		"warnings": checked.Warnings, "not_yet_enforced": checked.Unsupported,
+	})
 }
 
 // draft returns one draft, with the address of its review page.

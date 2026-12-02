@@ -29,8 +29,10 @@ func TestClaudeRunParsesOutputCostAndUsage(t *testing.T) {
 	var args []string
 	var stdin string
 	c := fakeClaude(claudeSuccess, nil, &args, &stdin)
-	res, err := c.Run(context.Background(), RunRequest{System: "be careful", Prompt: "fix it",
-		Schema: json.RawMessage(`{"type":"object"}`), BudgetUSD: 15})
+	res, err := c.Run(context.Background(), RunRequest{
+		System: "be careful", Prompt: "fix it",
+		Schema: json.RawMessage(`{"type":"object"}`), BudgetUSD: 15,
+	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -176,8 +178,10 @@ func TestAnAgentGivenFilesMayReadOnlyThose(t *testing.T) {
 		found = string(data)
 		return []byte(`{"result":"ok","structured_output":{"ok":true},"total_cost_usd":0.01}`), nil
 	}}
-	_, err := c.Run(context.Background(), RunRequest{Prompt: "read it", Schema: json.RawMessage(`{"type":"object"}`),
-		Files: []File{{Name: "treaty.pdf", Data: []byte("%PDF")}}})
+	_, err := c.Run(context.Background(), RunRequest{
+		Prompt: "read it", Schema: json.RawMessage(`{"type":"object"}`),
+		Files: []File{{Name: "treaty.pdf", Data: []byte("%PDF")}},
+	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -254,8 +258,10 @@ func TestAnAgentThatMayWriteIsConfinedToOneDirectory(t *testing.T) {
 		wrote(d)
 		return []byte(`{"result":"ok","structured_output":{"ok":true},"total_cost_usd":0.01}`), nil
 	}}
-	req := RunRequest{System: "Be brief.", Prompt: "write it", Schema: json.RawMessage(`{"type":"object"}`),
-		Files: []File{{Name: "spec/brief.md", Data: []byte("brief")}}, Writes: &WriteLimit{MaxFiles: 5, MaxBytes: 1 << 20}}
+	req := RunRequest{
+		System: "Be brief.", Prompt: "write it", Schema: json.RawMessage(`{"type":"object"}`),
+		Files: []File{{Name: "spec/brief.md", Data: []byte("brief")}}, Writes: &WriteLimit{MaxFiles: 5, MaxBytes: 1 << 20},
+	}
 	res, err := c.Run(context.Background(), req)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -428,8 +434,10 @@ func TestAnAgentsShellIsSandboxedLive(t *testing.T) {
 
 	c := &Claude{Models: map[string]string{"": "haiku"}, Shell: true, Hidden: []string{secrets}}
 	probe := func(name string) map[string]any {
-		return map[string]any{"type": "object", "required": []string{"exit", "output"}, "description": name,
-			"properties": map[string]any{"exit": map[string]any{"type": "integer"}, "output": map[string]any{"type": "string"}}}
+		return map[string]any{
+			"type": "object", "required": []string{"exit", "output"}, "description": name,
+			"properties": map[string]any{"exit": map[string]any{"type": "integer"}, "output": map[string]any{"type": "string"}},
+		}
 	}
 	names := []string{"inside", "home", "allowed_host", "other_host", "metadata", "secret", "environment"}
 	props := map[string]any{}
@@ -490,8 +498,10 @@ func TestAnAgentInItsOwnContainerIsGivenEveryTool(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(d, "main.go"), []byte("package main // fixed\n"), 0o600)
 		return []byte(`{"result":"ok","structured_output":{"ok":true},"total_cost_usd":0.01}`), nil
 	}}
-	res, err := c.Run(context.Background(), RunRequest{System: "Be brief.", Prompt: "fix it", Schema: json.RawMessage(`{"type":"object"}`),
-		Workspace: &Workspace{Prepare: repo}, Writes: &WriteLimit{MaxFiles: 10, MaxBytes: 1 << 20}})
+	res, err := c.Run(context.Background(), RunRequest{
+		System: "Be brief.", Prompt: "fix it", Schema: json.RawMessage(`{"type":"object"}`),
+		Workspace: &Workspace{Prepare: repo}, Writes: &WriteLimit{MaxFiles: 10, MaxBytes: 1 << 20},
+	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -515,15 +525,19 @@ func TestAnAgentInItsOwnContainerIsGivenEveryTool(t *testing.T) {
 
 func TestAnAgentInItsOwnContainerCanKeepPermissionChecksOn(t *testing.T) {
 	var args []string
-	c := &Claude{Unrestricted: true, Permissions: PermissionsAllow, Bridge: []string{"weir", "mcp"},
+	c := &Claude{
+		Unrestricted: true, Permissions: PermissionsAllow, Bridge: []string{"weir", "mcp"},
 		run: func(_ context.Context, _ string, a, _ []string, _, d string) ([]byte, error) {
 			args = a
 			_ = os.WriteFile(filepath.Join(d, "main.go"), []byte("package main // fixed\n"), 0o600)
 			return []byte(`{"result":"ok","structured_output":{"ok":true},"total_cost_usd":0.01}`), nil
-		}}
-	res, err := c.Run(context.Background(), RunRequest{System: "Be brief.", Prompt: "fix it", Effort: "high", Schema: json.RawMessage(`{"type":"object"}`),
+		},
+	}
+	res, err := c.Run(context.Background(), RunRequest{
+		System: "Be brief.", Prompt: "fix it", Effort: "high", Schema: json.RawMessage(`{"type":"object"}`),
 		Tools:     []Tool{{Name: "tickets.search"}},
-		Workspace: &Workspace{Prepare: repo}, Writes: &WriteLimit{MaxFiles: 10, MaxBytes: 1 << 20}})
+		Workspace: &Workspace{Prepare: repo}, Writes: &WriteLimit{MaxFiles: 10, MaxBytes: 1 << 20},
+	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}

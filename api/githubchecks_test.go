@@ -143,8 +143,10 @@ func (g *fakeChecks) pull() map[string]any {
 			nodes = append(nodes, map[string]any{"__typename": "StatusContext", "context": c.Name, "state": state, "isRequired": c.Required})
 			continue
 		}
-		node := map[string]any{"__typename": "CheckRun", "name": c.Name, "status": "IN_PROGRESS", "isRequired": c.Required,
-			"detailsUrl": "https://github.test/acme/app/runs/" + c.Name, "databaseId": c.Job}
+		node := map[string]any{
+			"__typename": "CheckRun", "name": c.Name, "status": "IN_PROGRESS", "isRequired": c.Required,
+			"detailsUrl": "https://github.test/acme/app/runs/" + c.Name, "databaseId": c.Job,
+		}
 		if conclusion != "" {
 			node["status"], node["conclusion"] = "COMPLETED", strings.ToUpper(conclusion)
 		}
@@ -164,11 +166,14 @@ func (g *fakeChecks) pull() map[string]any {
 	}
 	// A set of checks an installed App never fills: it must not be waited for.
 	suites = append(suites, map[string]any{"status": "QUEUED", "checkRuns": map[string]int{"totalCount": 0}})
-	pr := map[string]any{"id": "PR_8", "state": g.state, "mergeStateStatus": "CLEAN", "baseRefName": "main", "headRefOid": g.head,
+	pr := map[string]any{
+		"id": "PR_8", "state": g.state, "mergeStateStatus": "CLEAN", "baseRefName": "main", "headRefOid": g.head,
 		"baseRef": map[string]any{"refUpdateRule": map[string]any{"requiredStatusCheckContexts": g.expected}},
 		"commits": map[string]any{"nodes": []map[string]any{{"commit": map[string]any{
 			"checkSuites":       map[string]any{"nodes": suites},
-			"statusCheckRollup": map[string]any{"contexts": map[string]any{"nodes": nodes}}}}}}}
+			"statusCheckRollup": map[string]any{"contexts": map[string]any{"nodes": nodes}},
+		}}}},
+	}
 	if g.state == "MERGED" {
 		pr["mergeCommit"] = map[string]string{"oid": "merged1"}
 	}
@@ -299,8 +304,11 @@ func TestAHandlerWaitsForAPullRequestsChecks(t *testing.T) {
 
 	// Every required check passes. An optional one that failed decides nothing.
 	set(func() {
-		gh.checks = []fakeCheck{{Name: "test", Conclusion: "success", Required: true}, {Name: "scan", Conclusion: "success", Required: true, Status: true},
-			{Name: "lint-experimental", Conclusion: "failure"}}
+		gh.checks = []fakeCheck{
+			{Name: "test", Conclusion: "success", Required: true},
+			{Name: "scan", Conclusion: "success", Required: true, Status: true},
+			{Name: "lint-experimental", Conclusion: "failure"},
+		}
 	})
 	out, _ := b.checks(`{}`)
 	if out.State != "passed" || out.Head != "abc123" || len(out.Failed) != 0 || len(out.Other) != 1 || out.Other[0].Name != "lint-experimental" || out.Other[0].Conclusion != "failure" {
@@ -335,8 +343,11 @@ func TestAHandlerWaitsForAPullRequestsChecks(t *testing.T) {
 	// A required check fails. Its log is the end of the job's log, and it
 	// says how the check stands on the base branch.
 	set(func() {
-		gh.checks = []fakeCheck{{Name: "test", Conclusion: "failure", Required: true, Job: 41}, {Name: "scan", Conclusion: "failure", Required: true, Job: 42},
-			{Name: "build", Conclusion: "skipped", Required: true}}
+		gh.checks = []fakeCheck{
+			{Name: "test", Conclusion: "failure", Required: true, Job: 41},
+			{Name: "scan", Conclusion: "failure", Required: true, Job: 42},
+			{Name: "build", Conclusion: "skipped", Required: true},
+		}
 		gh.logs = map[int64]string{41: strings.Repeat("x", 1<<20) + "the end"}
 		gh.base = map[string]string{"test": "success", "scan": "failure"}
 	})

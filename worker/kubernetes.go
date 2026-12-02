@@ -151,8 +151,10 @@ func (k *Kubernetes) job(name string, start AgentStart, deadline time.Time) map[
 	container := map[string]any{
 		"name": "agent", "image": k.Image, "command": []string{"weir", "agent"},
 		"env": []map[string]string{{"name": "WEIR_URL", "value": start.URL}, {"name": "WEIR_AGENT_TOKEN", "value": start.Token}},
-		"securityContext": map[string]any{"allowPrivilegeEscalation": false, "runAsNonRoot": true,
-			"capabilities": map[string]any{"drop": []string{"ALL"}}},
+		"securityContext": map[string]any{
+			"allowPrivilegeEscalation": false, "runAsNonRoot": true,
+			"capabilities": map[string]any{"drop": []string{"ALL"}},
+		},
 	}
 	if k.Secret != "" {
 		container["envFrom"] = []map[string]any{{"secretRef": map[string]string{"name": k.Secret}}}

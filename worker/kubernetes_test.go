@@ -70,8 +70,10 @@ func (f *fakeCluster) status() string {
 
 func TestAnAgentIsStartedAsAKubernetesJob(t *testing.T) {
 	cluster := newFakeCluster(t, "succeeded")
-	k := &Kubernetes{Image: "weir-agent:1", Namespace: "agents", Secret: "model-credential", ServiceAccount: "agent",
-		CPU: "1", Memory: "2Gi", API: cluster.srv.URL, Token: "weirs-own-token", HTTP: cluster.srv.Client(), Poll: time.Millisecond}
+	k := &Kubernetes{
+		Image: "weir-agent:1", Namespace: "agents", Secret: "model-credential", ServiceAccount: "agent",
+		CPU: "1", Memory: "2Gi", API: cluster.srv.URL, Token: "weirs-own-token", HTTP: cluster.srv.Client(), Poll: time.Millisecond,
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
 	if err := k.Launch(ctx, AgentStart{URL: "http://weir.weir.svc:8080", Token: "one-time-token-for-this-step"}); err != nil {
