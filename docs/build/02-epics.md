@@ -14,7 +14,7 @@ Since then two real applications have run on it. The second is a live applicatio
 
 | Epic | State | What is left |
 | --- | --- | --- |
-| 0 Foundations | Done |  |
+| 0 Foundations | Mostly done | Go quality tooling: lint, a vulnerability check, a complexity gate and SQL lint. Planned, not built (#172) |
 | 1 Contract | Mostly done | A JSON Schema for definitions; type-checking expressions; the event and error catalogues |
 | 2 Storage | Done | |
 | 3 Definitions | Mostly done | Alias history; `weir versions` and `weir alias` |
@@ -117,6 +117,8 @@ A repository that builds, tests and runs with one command.
 - [x] Licence, contributing guide, security policy
 - [x] Branches, commits and pull requests named after the issue they close (`feature/issue-0-…`, `#0: …`, and a closing line in the description), checked by CI on every pull request (#65)
 - [x] The naming examples use issue number 0, so that quoting the rule cannot close a real issue (#67)
+- [x] A plan for Go quality tooling, with the backlog measured on 2 December 2026: [Go quality tooling](05-go-quality-tooling.md). Agents get a `golang-style` skill (the Google Go Style Guide) in `.claude/skills/`. The agent hook that would format and lint each edit is proposed there, not wired in (#171)
+- [ ] Go quality tooling, built in the stages that page gives: golangci-lint, govulncheck, the pulse complexity gate and sqlfluff, each pinned with its checksum, in `make check` and CI. Today CI runs `gofmt`, `go vet` and the tests only, on Go 1.26.0, where govulncheck finds 38 reachable vulnerabilities in the standard library (0 on 1.26.11, which the images use) (#172)
 
 ### 1. The contract
 
