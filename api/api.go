@@ -37,9 +37,7 @@ func New(eng *engine.Engine, reg *worker.Registry, opts ...Option) http.Handler 
 		opt(s)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		reply(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
+	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("POST /v1/definitions", s.publish)
 	if s.mcpMode != MCPOff {
 		mux.HandleFunc("/mcp", s.mcp)
@@ -81,41 +79,13 @@ func New(eng *engine.Engine, reg *worker.Registry, opts ...Option) http.Handler 
 		days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 		return s.in(r).Usage(r.Context(), r.URL.Query().Get("namespace"), days)
 	}))
-	mux.HandleFunc("POST /v1/events", func(w http.ResponseWriter, r *http.Request) {
-		who, ok := needActor(w, r)
-		if !ok {
-			return
-		}
-		var ev engine.Event
-		if !decode(w, r, &ev) {
-			return
-		}
-		out, err := s.in(r).Emit(r.Context(), ev, who)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		reply(w, http.StatusAccepted, out)
-	})
+	mux.HandleFunc("POST /v1/events", s.emit)
 	mux.HandleFunc("GET /v1/events", s.raw(func(r *http.Request) (json.RawMessage, error) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		return s.in(r).Events(r.Context(), limit)
 	}))
 	mux.HandleFunc("GET /v1/triggers", s.raw(func(r *http.Request) (json.RawMessage, error) { return s.in(r).Triggers(r.Context()) }))
-	mux.HandleFunc("GET /v1/registry", func(w http.ResponseWriter, r *http.Request) {
-		// The server's own tools are offered to every workspace. A tool from
-		// an MCP connection belongs to the workspace that holds the connection.
-		tools := []engine.WorkspaceTool{}
-		for _, t := range reg.Describe(reg.ToolNames()...) {
-			tools = append(tools, engine.WorkspaceTool{Name: t.Name, Description: t.Description, Class: t.Class, InputSchema: t.InputSchema})
-		}
-		own, err := s.in(r).WorkspaceTools(r.Context())
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		reply(w, http.StatusOK, map[string]any{"handlers": reg.HandlerNames(), "tools": append(tools, own...), "decide_providers": spec.DecideProviders})
-	})
+	mux.HandleFunc("GET /v1/registry", s.registry)
 	mux.HandleFunc("POST /v1/templates/{key}", s.template)
 	mux.HandleFunc("PUT /v1/connections/{name}", s.connection)
 	mux.HandleFunc("POST /v1/connections/{name}/check", s.checkConnection)
@@ -124,23 +94,7 @@ func New(eng *engine.Engine, reg *worker.Registry, opts ...Option) http.Handler 
 	mux.HandleFunc("GET /v1/runs/{id}/stream", s.streamRun)
 	mux.HandleFunc("GET /v1/stream", s.streamWorkspace)
 	mux.HandleFunc("POST /v1/runs/{id}/resume", s.resume)
-	mux.HandleFunc("POST /v1/runs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		who, ok := needActor(w, r)
-		if !ok {
-			return
-		}
-		var in struct {
-			Reason string `json:"reason"`
-		}
-		if !decode(w, r, &in) {
-			return
-		}
-		if err := s.in(r).Cancel(r.Context(), r.PathValue("id"), who, in.Reason); err != nil {
-			fail(w, err)
-			return
-		}
-		reply(w, http.StatusOK, map[string]string{"status": "cancelled"})
-	})
+	mux.HandleFunc("POST /v1/runs/{id}/cancel", s.cancel)
 	mux.HandleFunc("GET /v1/tasks", s.tasks)
 	mux.HandleFunc("POST /v1/tasks/{id}/decision", s.decide)
 	mux.HandleFunc("POST /v1/callbacks/{token}", s.callback)
@@ -154,87 +108,163 @@ func New(eng *engine.Engine, reg *worker.Registry, opts ...Option) http.Handler 
 	mux.HandleFunc("POST /v1/agent/{token}/result", s.agentResult)
 	mux.HandleFunc("GET /v1/tools/{token}", s.toolList)
 	mux.HandleFunc("POST /v1/tools/{token}/call", s.toolCall)
-	mux.HandleFunc("GET /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
-		out, err := eng.Workspaces(r.Context())
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		// A workspace's key is shown its own workspace and no other.
-		if p := principalOf(r); p != nil && p.workspace != "" {
-			mine := out[:0]
-			for _, ws := range out {
-				if ws.Slug == p.workspace {
-					mine = append(mine, ws)
-				}
-			}
-			out = mine
-		}
-		reply(w, http.StatusOK, out)
-	})
-	mux.HandleFunc("GET /v1/keys", func(w http.ResponseWriter, r *http.Request) {
-		keys, err := s.in(r).Keys(r.Context())
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		reply(w, http.StatusOK, keys)
-	})
-	mux.HandleFunc("POST /v1/keys", func(w http.ResponseWriter, r *http.Request) {
-		who, ok := needActor(w, r)
-		if !ok {
-			return
-		}
-		var in struct {
-			Name  string `json:"name"`
-			Role  string `json:"role"`
-			ActAs bool   `json:"act_as"`
-		}
-		if !decode(w, r, &in) {
-			return
-		}
-		secret, key, err := s.in(r).CreateKey(r.Context(), in.Name, in.Role, in.ActAs, who)
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		// The only time the secret is ever shown.
-		reply(w, http.StatusCreated, map[string]any{"key": key, "secret": secret})
-	})
-	mux.HandleFunc("DELETE /v1/keys/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.in(r).RevokeKey(r.Context(), r.PathValue("id")); err != nil {
-			fail(w, err)
-			return
-		}
-		reply(w, http.StatusOK, map[string]string{"status": "revoked"})
-	})
-	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := needActor(w, r); !ok {
-			return
-		}
-		var in struct {
-			Slug string `json:"slug"`
-			Name string `json:"name"`
-		}
-		if !decode(w, r, &in) {
-			return
-		}
-		if err := eng.CreateWorkspace(r.Context(), in.Slug, in.Name); err != nil {
-			fail(w, err)
-			return
-		}
-		reply(w, http.StatusCreated, map[string]string{"slug": in.Slug})
-	})
-	mux.HandleFunc("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
-		// Who the server takes the caller to be, so that the console can show
-		// it and need not ask for a name the server will not use.
-		me := map[string]any{"name": "", "role": "", "workspace": "", "signed_in": false}
-		if p := principalOf(r); p != nil {
-			me = map[string]any{"name": p.name, "role": p.role, "workspace": p.workspace, "signed_in": p.signedIn}
-		}
-		reply(w, http.StatusOK, me)
-	})
+	mux.HandleFunc("GET /v1/workspaces", s.workspaces)
+	mux.HandleFunc("GET /v1/keys", s.keys)
+	mux.HandleFunc("POST /v1/keys", s.createKey)
+	mux.HandleFunc("DELETE /v1/keys/{id}", s.revokeKey)
+	mux.HandleFunc("POST /v1/workspaces", s.createWorkspace)
+	mux.HandleFunc("GET /v1/me", me)
 	return s.front(s.scoped(mux))
+}
+
+// healthz says the server is up. It asks nothing of the database.
+func healthz(w http.ResponseWriter, _ *http.Request) {
+	reply(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// emit takes an event a caller sends.
+func (s *server) emit(w http.ResponseWriter, r *http.Request) {
+	who, ok := needActor(w, r)
+	if !ok {
+		return
+	}
+	var ev engine.Event
+	if !decode(w, r, &ev) {
+		return
+	}
+	out, err := s.in(r).Emit(r.Context(), ev, who)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	reply(w, http.StatusAccepted, out)
+}
+
+// registry lists the handlers, tools and decide providers a workflow in this
+// workspace may name.
+func (s *server) registry(w http.ResponseWriter, r *http.Request) {
+	// The server's own tools are offered to every workspace. A tool from
+	// an MCP connection belongs to the workspace that holds the connection.
+	tools := []engine.WorkspaceTool{}
+	for _, t := range s.reg.Describe(s.reg.ToolNames()...) {
+		tools = append(tools, engine.WorkspaceTool{Name: t.Name, Description: t.Description, Class: t.Class, InputSchema: t.InputSchema})
+	}
+	own, err := s.in(r).WorkspaceTools(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	reply(w, http.StatusOK, map[string]any{"handlers": s.reg.HandlerNames(), "tools": append(tools, own...), "decide_providers": spec.DecideProviders})
+}
+
+// cancel stops a run.
+func (s *server) cancel(w http.ResponseWriter, r *http.Request) {
+	who, ok := needActor(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := s.in(r).Cancel(r.Context(), r.PathValue("id"), who, in.Reason); err != nil {
+		fail(w, err)
+		return
+	}
+	reply(w, http.StatusOK, map[string]string{"status": "cancelled"})
+}
+
+// workspaces lists the workspaces the caller may see.
+func (s *server) workspaces(w http.ResponseWriter, r *http.Request) {
+	out, err := s.eng.Workspaces(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	// A workspace's key is shown its own workspace and no other.
+	if p := principalOf(r); p != nil && p.workspace != "" {
+		mine := out[:0]
+		for _, ws := range out {
+			if ws.Slug == p.workspace {
+				mine = append(mine, ws)
+			}
+		}
+		out = mine
+	}
+	reply(w, http.StatusOK, out)
+}
+
+// keys lists the workspace's API keys.
+func (s *server) keys(w http.ResponseWriter, r *http.Request) {
+	keys, err := s.in(r).Keys(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	reply(w, http.StatusOK, keys)
+}
+
+// createKey makes an API key for the workspace.
+func (s *server) createKey(w http.ResponseWriter, r *http.Request) {
+	who, ok := needActor(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name  string `json:"name"`
+		Role  string `json:"role"`
+		ActAs bool   `json:"act_as"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	secret, key, err := s.in(r).CreateKey(r.Context(), in.Name, in.Role, in.ActAs, who)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	// The only time the secret is ever shown.
+	reply(w, http.StatusCreated, map[string]any{"key": key, "secret": secret})
+}
+
+// revokeKey stops one of the workspace's API keys working.
+func (s *server) revokeKey(w http.ResponseWriter, r *http.Request) {
+	if err := s.in(r).RevokeKey(r.Context(), r.PathValue("id")); err != nil {
+		fail(w, err)
+		return
+	}
+	reply(w, http.StatusOK, map[string]string{"status": "revoked"})
+}
+
+// createWorkspace makes a workspace.
+func (s *server) createWorkspace(w http.ResponseWriter, r *http.Request) {
+	if _, ok := needActor(w, r); !ok {
+		return
+	}
+	var in struct {
+		Slug string `json:"slug"`
+		Name string `json:"name"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if err := s.eng.CreateWorkspace(r.Context(), in.Slug, in.Name); err != nil {
+		fail(w, err)
+		return
+	}
+	reply(w, http.StatusCreated, map[string]string{"slug": in.Slug})
+}
+
+// me says who the server takes the caller to be, so that the console can show
+// it and need not ask for a name the server will not use.
+func me(w http.ResponseWriter, r *http.Request) {
+	who := map[string]any{"name": "", "role": "", "workspace": "", "signed_in": false}
+	if p := principalOf(r); p != nil {
+		who = map[string]any{"name": p.name, "role": p.role, "workspace": p.workspace, "signed_in": p.signedIn}
+	}
+	reply(w, http.StatusOK, who)
 }
 
 // WorkspaceHeader names the workspace a request is for. A request without it
@@ -428,24 +458,27 @@ func (s *server) template(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusCreated, map[string]any{"key": r.PathValue("key"), "version": version})
 }
 
+// connectionInput is what a request says a connection is to be.
+type connectionInput struct {
+	BaseURL string `json:"base_url"`
+	// Kind is "http" (the default) or "mcp". An MCP connection brings the
+	// server's tools into this workspace.
+	Kind string `json:"kind"`
+	// ReadOnly marks every tool of an MCP connection as a read.
+	ReadOnly bool `json:"read_only"`
+	// Auth says how Weir signs in: a kind, and a reference to a secret.
+	// The secret itself is never sent here and never stored.
+	Auth engine.Auth `json:"auth"`
+	// AllowMerge says that pull requests may be merged through this
+	// connection. Left out, they may not.
+	AllowMerge bool `json:"allow_merge"`
+	// Webhook says how the third party signs what it sends to Weir. Left
+	// out, whatever was set before is kept.
+	Webhook *engine.Webhook `json:"webhook"`
+}
+
 func (s *server) connection(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		BaseURL string `json:"base_url"`
-		// Kind is "http" (the default) or "mcp". An MCP connection brings the
-		// server's tools into this workspace.
-		Kind string `json:"kind"`
-		// ReadOnly marks every tool of an MCP connection as a read.
-		ReadOnly bool `json:"read_only"`
-		// Auth says how Weir signs in: a kind, and a reference to a secret.
-		// The secret itself is never sent here and never stored.
-		Auth engine.Auth `json:"auth"`
-		// AllowMerge says that pull requests may be merged through this
-		// connection. Left out, they may not.
-		AllowMerge bool `json:"allow_merge"`
-		// Webhook says how the third party signs what it sends to Weir. Left
-		// out, whatever was set before is kept.
-		Webhook *engine.Webhook `json:"webhook"`
-	}
+	var in connectionInput
 	if !decode(w, r, &in) {
 		return
 	}
@@ -454,35 +487,7 @@ func (s *server) connection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Kind == "mcp" {
-		// Ask the server what it offers now, so that a workflow naming a tool
-		// it does not have is refused when it is published.
-		if err := in.Auth.Check(); err != nil {
-			reply(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if in.Auth.Kind == secrets.GitHubApp {
-			reply(w, http.StatusBadRequest, map[string]string{"error": "an MCP server cannot be signed in to as a GitHub App"})
-			return
-		}
-		to := engine.Endpoint{Connection: r.PathValue("name"), URL: in.BaseURL, Workspace: s.in(r).Workspace(), Auth: in.Auth}
-		tools, err := worker.DiscoverMCP(r.Context(), s.reg, to)
-		if err != nil {
-			reply(w, http.StatusBadGateway, map[string]string{"error": "the MCP server could not be asked for its tools: " + err.Error()})
-			return
-		}
-		if err := s.in(r).PutMCPConnection(r.Context(), r.PathValue("name"), in.BaseURL, in.ReadOnly, in.Auth, tools); err != nil {
-			fail(w, err)
-			return
-		}
-		names := make([]string, len(tools))
-		for i, t := range tools {
-			names[i] = r.PathValue("name") + "." + t.Name
-		}
-		out := map[string]any{"name": r.PathValue("name"), "kind": "mcp", "tools": names}
-		if !s.receives(w, r, in.Webhook, out) {
-			return
-		}
-		reply(w, http.StatusOK, out)
+		s.connectMCP(w, r, in)
 		return
 	}
 	if in.Kind != "" && in.Kind != "http" {
@@ -503,6 +508,40 @@ func (s *server) connection(w http.ResponseWriter, r *http.Request) {
 		// that whoever runs the server knows what to set. Never the value.
 		out["secret_found"], out["secret_read_from"] = s.reg.SecretStatus(s.in(r).Workspace(), in.Auth.Secret)
 	}
+	if !s.receives(w, r, in.Webhook, out) {
+		return
+	}
+	reply(w, http.StatusOK, out)
+}
+
+// connectMCP stores a connection to an MCP server, with the tools the server
+// offers.
+func (s *server) connectMCP(w http.ResponseWriter, r *http.Request, in connectionInput) {
+	// Ask the server what it offers now, so that a workflow naming a tool
+	// it does not have is refused when it is published.
+	if err := in.Auth.Check(); err != nil {
+		reply(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if in.Auth.Kind == secrets.GitHubApp {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "an MCP server cannot be signed in to as a GitHub App"})
+		return
+	}
+	to := engine.Endpoint{Connection: r.PathValue("name"), URL: in.BaseURL, Workspace: s.in(r).Workspace(), Auth: in.Auth}
+	tools, err := worker.DiscoverMCP(r.Context(), s.reg, to)
+	if err != nil {
+		reply(w, http.StatusBadGateway, map[string]string{"error": "the MCP server could not be asked for its tools: " + err.Error()})
+		return
+	}
+	if err := s.in(r).PutMCPConnection(r.Context(), r.PathValue("name"), in.BaseURL, in.ReadOnly, in.Auth, tools); err != nil {
+		fail(w, err)
+		return
+	}
+	names := make([]string, len(tools))
+	for i, t := range tools {
+		names[i] = r.PathValue("name") + "." + t.Name
+	}
+	out := map[string]any{"name": r.PathValue("name"), "kind": "mcp", "tools": names}
 	if !s.receives(w, r, in.Webhook, out) {
 		return
 	}

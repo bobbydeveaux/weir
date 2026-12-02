@@ -294,6 +294,28 @@ func (s *server) ownOrigin(origin string) bool {
 	return err1 == nil && err2 == nil && page.Host != "" && strings.EqualFold(page.Scheme, console.Scheme) && strings.EqualFold(page.Host, console.Host)
 }
 
+// rpcRequest is one JSON-RPC request.
+type rpcRequest struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+}
+
+// answerRPC replies to the JSON-RPC request with this id: with fault when
+// there is one, and with result otherwise.
+func answerRPC(w http.ResponseWriter, id json.RawMessage, result any, fault *rpcError) {
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	out := map[string]any{"jsonrpc": "2.0", "id": id}
+	if fault != nil {
+		out["error"] = fault
+	} else {
+		out["result"] = result
+	}
+	reply(w, http.StatusOK, out)
+}
+
 // mcp answers one JSON-RPC request.
 func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 	// A request a web page makes carries the page's address. Only the console
@@ -313,30 +335,13 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
-	answer := func(result any, fault *rpcError) {
-		id := req.ID
-		if len(id) == 0 {
-			id = json.RawMessage("null")
-		}
-		out := map[string]any{"jsonrpc": "2.0", "id": id}
-		if fault != nil {
-			out["error"] = fault
-		} else {
-			out["result"] = result
-		}
-		reply(w, http.StatusOK, out)
-	}
+	var req rpcRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
-		answer(nil, &rpcError{-32700, "the request is not JSON"})
+		answerRPC(w, req.ID, nil, &rpcError{-32700, "the request is not JSON"})
 		return
 	}
 	if req.Method == "" {
-		answer(nil, &rpcError{-32600, "the request is not a JSON-RPC request: it names no method"})
+		answerRPC(w, req.ID, nil, &rpcError{-32600, "the request is not a JSON-RPC request: it names no method"})
 		return
 	}
 	// A notification has no id and wants no answer.
@@ -344,6 +349,13 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
+	result, fault := s.rpc(r, req)
+	answerRPC(w, req.ID, result, fault)
+}
+
+// rpc does what one JSON-RPC request asks, and returns its result or the
+// protocol error to answer with.
+func (s *server) rpc(r *http.Request, req rpcRequest) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		var in struct {
@@ -354,12 +366,12 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		if slices.Contains(mcpVersions, in.ProtocolVersion) {
 			version = in.ProtocolVersion
 		}
-		answer(map[string]any{
+		return map[string]any{
 			"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{}},
 			"serverInfo": map[string]any{"name": "weir", "title": "Weir", "version": spec.ContractVersion}, "instructions": mcpInstructions,
-		}, nil)
+		}, nil
 	case "ping":
-		answer(map[string]any{}, nil)
+		return map[string]any{}, nil
 	case "tools/list":
 		listed := []map[string]any{}
 		for _, t := range s.offered() {
@@ -368,7 +380,7 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 				"annotations": map[string]any{"readOnlyHint": t.reads},
 			})
 		}
-		answer(map[string]any{"tools": listed}, nil)
+		return map[string]any{"tools": listed}, nil
 	case "tools/call":
 		var in struct {
 			Name      string          `json:"name"`
@@ -377,12 +389,11 @@ func (s *server) mcp(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(req.Params, &in)
 		i := slices.IndexFunc(mcpTools, func(t mcpTool) bool { return t.name == in.Name })
 		if i < 0 {
-			answer(nil, &rpcError{-32602, "there is no tool named " + in.Name})
-			return
+			return nil, &rpcError{-32602, "there is no tool named " + in.Name}
 		}
-		answer(s.callTool(r, mcpTools[i], in.Arguments), nil)
+		return s.callTool(r, mcpTools[i], in.Arguments), nil
 	default:
-		answer(nil, &rpcError{-32601, "this server does not answer " + req.Method})
+		return nil, &rpcError{-32601, "this server does not answer " + req.Method}
 	}
 }
 

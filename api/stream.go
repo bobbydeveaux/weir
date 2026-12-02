@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/bobbydeveaux/weir/engine"
 )
 
 // A stream is a long-lived response in the Server-Sent Events format. The
@@ -62,14 +64,7 @@ func (s *server) streamRun(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		for _, ev := range events {
-			data, _ := json.Marshal(ev)
-			fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.Seq, data)
-			after = ev.Seq
-		}
-		if len(events) > 0 {
-			flusher.Flush()
-		}
+		after = sendEvents(w, flusher, events, after)
 		// Wait for news of this run, the next look, or the client going away.
 	wait:
 		for {
@@ -88,6 +83,20 @@ func (s *server) streamRun(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// sendEvents writes a run's events to a stream, each with its sequence number
+// as its id, and returns the last one's. With no events it returns after.
+func sendEvents(w http.ResponseWriter, flusher http.Flusher, events []engine.EventView, after int) int {
+	for _, ev := range events {
+		data, _ := json.Marshal(ev)
+		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", ev.Seq, data)
+		after = ev.Seq
+	}
+	if len(events) > 0 {
+		flusher.Flush()
+	}
+	return after
 }
 
 // streamWorkspace says which runs in the workspace have moved, as they move.
