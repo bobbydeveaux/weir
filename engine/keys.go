@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	_ "embed" // for the queries in sql/
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -89,15 +90,14 @@ func (e *Engine) CreateKey(ctx context.Context, name, role string, actAs bool, b
 	return secret, key, nil
 }
 
+//go:embed sql/authenticate.sql
+var authenticateSQL string
+
 // Authenticate finds the key a secret belongs to, in whichever workspace it
 // is. It returns ErrBadKey for a secret that is unknown or revoked.
 func (e *Engine) Authenticate(ctx context.Context, secret string) (*Key, error) {
 	var k Key
-	err := e.pool.QueryRow(ctx, `
-		UPDATE api_keys k SET last_used_at = now()
-		FROM workspaces w
-		WHERE w.id = k.workspace_id AND k.key_hash = $1 AND k.revoked_at IS NULL
-		RETURNING k.id::text, k.name, w.slug, k.role, k.act_as, k.created_by, k.created_at`,
+	err := e.pool.QueryRow(ctx, authenticateSQL,
 		hashKey(secret)).Scan(&k.ID, &k.Name, &k.Workspace, &k.Role, &k.ActAs, &k.CreatedBy, &k.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrBadKey

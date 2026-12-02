@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	_ "embed" // for the queries in sql/
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +37,9 @@ type WorkspaceTool struct {
 	Endpoint Endpoint `json:"-"`
 }
 
+//go:embed sql/put_mcp_connection.sql
+var putMcpConnectionSQL string
+
 // PutMCPConnection creates or updates a connection to an MCP server, with the
 // tools the server offered. The tools are this workspace's alone.
 func (e *Engine) PutMCPConnection(ctx context.Context, name, url string, readOnly bool, auth Auth, tools []ConnectionTool) error {
@@ -66,14 +70,7 @@ func (e *Engine) PutMCPConnection(ctx context.Context, name, url string, readOnl
 	if err != nil {
 		return err
 	}
-	_, err = e.pool.Exec(ctx, `
-		INSERT INTO connections (workspace_id, name, base_url, kind, read_only, tools, synced_at,
-			auth_kind, secret_ref, auth_header, auth_username)
-		VALUES ($1::uuid, $2, $3, 'mcp', $4, $5::jsonb, now(), $6, NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''))
-		ON CONFLICT (workspace_id, name) DO UPDATE
-		SET base_url = EXCLUDED.base_url, kind = 'mcp', read_only = EXCLUDED.read_only, tools = EXCLUDED.tools, synced_at = now(),
-			auth_kind = EXCLUDED.auth_kind, secret_ref = EXCLUDED.secret_ref, auth_header = EXCLUDED.auth_header,
-			auth_username = EXCLUDED.auth_username, auth_app = NULL`,
+	_, err = e.pool.Exec(ctx, putMcpConnectionSQL,
 		e.workspace, name, url, readOnly, string(raw), kind, auth.Secret, auth.Header, auth.Username)
 	return err
 }

@@ -4,3 +4,14 @@
 engine/store/migrations/0000[1-9]_*.sql
 engine/store/migrations/0001[0-9]_*.sql
 engine/store/migrations/00020_*.sql
+
+# A part of a query is not a statement, and usage.sql names its parts in
+# braces, so none of the three parses on its own. The usage summary is checked
+# by the tests that run it.
+engine/sql/*.part.sql
+engine/sql/usage.sql
+
+# Postgres takes "FOR UPDATE SKIP LOCKED LIMIT 1"; sqlfluff's grammar wants
+# the LIMIT first. The queries are left as Postgres has always been sent them.
+engine/sql/fire_schedule.sql
+engine/sql/next_hook.sql

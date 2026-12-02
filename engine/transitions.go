@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	_ "embed" // for the queries in sql/
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -401,6 +402,9 @@ func countDeferrals(ctx context.Context, tx pgx.Tx, stepID string, w *Work) erro
 	return nil
 }
 
+//go:embed sql/start_attempt.sql
+var startAttemptSQL string
+
 // startAttempt marks the step as running under a new token and records the
 // attempt. The token goes to the worker and is stored only as a hash.
 func (e *Engine) startAttempt(ctx context.Context, tx pgx.Tx, run *runRow, step *stepRow, w *Work, workerID string, lease time.Duration) error {
@@ -413,11 +417,7 @@ func (e *Engine) startAttempt(ctx context.Context, tx pgx.Tx, run *runRow, step 
 		step.id, w.Attempt); err != nil {
 		return err
 	}
-	err = tx.QueryRow(ctx, `
-		INSERT INTO attempts (step_id, number, status, token_hash, worker_id, lease_until)
-		SELECT $1::uuid, COALESCE(MAX(number), 0) + 1, 'running', $2, $3, now() + make_interval(secs => $4::float8)
-		FROM attempts WHERE step_id = $1::uuid
-		RETURNING id::text`, step.id, hash, workerID, lease.Seconds()).Scan(&w.AttemptID)
+	err = tx.QueryRow(ctx, startAttemptSQL, step.id, hash, workerID, lease.Seconds()).Scan(&w.AttemptID)
 	if err != nil {
 		return err
 	}
@@ -621,13 +621,12 @@ func succeededData(att *attemptRow, res Result, cost float64) map[string]any {
 	return data
 }
 
+//go:embed sql/record_calls.sql
+var recordCallsSQL string
+
 func (e *Engine) recordCalls(ctx context.Context, tx pgx.Tx, attemptID string, calls []AICall) error {
 	for _, c := range calls {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO ai_calls (attempt_id, runner, provider, model, template_key, template_version, prompt_hash,
-				tokens_in, tokens_out, cost_usd, cost_estimated, duration_ms, error, prompt, response)
-			VALUES ($1::uuid, $2, $3, $4, NULLIF($5, ''), NULLIF($6, 0), NULLIF($7, ''), $8, $9, $10::numeric, $11, $12, NULLIF($13, ''),
-				NULLIF($14, ''), NULLIF($15, ''))`,
+		_, err := tx.Exec(ctx, recordCallsSQL,
 			attemptID, c.Runner, c.Provider, c.Model, c.TemplateKey, c.TemplateVersion, c.PromptHash,
 			c.TokensIn, c.TokensOut, c.CostUSD, c.CostEstimated, int(c.Duration.Milliseconds()), c.Error, clip(c.Prompt), clip(c.Response))
 		if err != nil {
@@ -799,14 +798,16 @@ func (e *Engine) blockRun(ctx context.Context, tx pgx.Tx, run *runRow, f Failure
 	return e.event(ctx, tx, run, nil, nil, "run.blocked", "engine", f)
 }
 
+//go:embed sql/steps_to_compensate.sql
+var stepsToCompensateSQL string
+
+//go:embed sql/start_compensation.sql
+var startCompensationSQL string
+
 // compensateNext undoes the most recent finished step that declared an undo
 // handler and has not been undone. When none is left, the run has failed.
 func (e *Engine) compensateNext(ctx context.Context, tx pgx.Tx, run *runRow) error {
-	rows, err := tx.Query(ctx, `
-		SELECT s.id::text, s.step_key, s.input::text, s.output::text FROM steps s
-		WHERE s.run_id = $1::uuid AND s.status = 'succeeded' AND s.compensates IS NULL
-		  AND NOT EXISTS (SELECT 1 FROM steps c WHERE c.compensates = s.id)
-		ORDER BY s.finished_at DESC`, run.id)
+	rows, err := tx.Query(ctx, stepsToCompensateSQL, run.id)
 	if err != nil {
 		return err
 	}
@@ -837,11 +838,7 @@ func (e *Engine) compensateNext(ctx context.Context, tx pgx.Tx, run *runRow) err
 		}
 		input := fmt.Sprintf(`{"input": %s, "output": %s}`, d.input, d.output)
 		var stepID string
-		err := tx.QueryRow(ctx, `
-			INSERT INTO steps (run_id, step_key, visit, kind, status, compensates, input)
-			SELECT $1::uuid, $2, COUNT(*) + 1, 'deterministic', 'runnable', $3::uuid, $4::jsonb
-			FROM steps WHERE run_id = $1::uuid AND step_key = $2
-			RETURNING id::text`, run.id, st.Compensate, d.id, input).Scan(&stepID)
+		err := tx.QueryRow(ctx, startCompensationSQL, run.id, st.Compensate, d.id, input).Scan(&stepID)
 		if err != nil {
 			return err
 		}
@@ -985,14 +982,12 @@ type Task struct {
 	CreatedAt time.Time       `json:"created_at"`
 }
 
+//go:embed sql/tasks.sql
+var tasksSQL string
+
 // Tasks lists the human steps that are waiting.
 func (e *Engine) Tasks(ctx context.Context) ([]Task, error) {
-	rows, err := e.pool.Query(ctx, `
-		SELECT t.id::text, t.run_id::text, s.step_key, COALESCE(t.assignee_role, ''), COALESCE(t.assignee_user, ''),
-			t.outcomes, t.escalation_level, d.namespace, d.name, s.input::text, t.created_at
-		FROM human_tasks t JOIN steps s ON s.id = t.step_id JOIN runs r ON r.id = t.run_id
-			JOIN definitions d ON d.id = r.definition_id
-		WHERE t.status = 'pending' AND r.workspace_id = $1::uuid ORDER BY t.created_at`, e.workspace)
+	rows, err := e.pool.Query(ctx, tasksSQL, e.workspace)
 	if err != nil {
 		return nil, err
 	}

@@ -49,8 +49,8 @@ pulse: ## Complexity per function: cyclomatic 15, cognitive 20, tests left out
 	./scripts/go-tool pulse gate . --no-color --skip console \
 		--max-ccn $(PULSE_MAX_CCN) --max-cognitive $(PULSE_MAX_COGNITIVE)
 
-sqllint: ## Lint the SQL of new migrations (sqlfluff, in Docker)
-	./scripts/sqlfluff lint engine/store/migrations
+sqllint: ## Lint the SQL: new migrations, and the queries in engine/sql (sqlfluff, in Docker)
+	./scripts/sqlfluff lint engine/store/migrations engine/sql
 
 check: ## What CI runs: formatting, vet, lint, vulnerabilities, the SQL and every test
 	@./scripts/go-tool golangci-lint fmt --diff ./... || { echo "Formatting needed: run make fmt"; exit 1; }

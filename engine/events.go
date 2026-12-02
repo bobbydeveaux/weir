@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	_ "embed" // for the queries in sql/
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,9 @@ type EventResult struct {
 	Resumed []Resumed `json:"resumed"`
 }
 
+//go:embed sql/emit.sql
+var emitSQL string
+
 // Emit records an event, starts a run of every workflow in this workspace
 // whose live version has a trigger that matches it, and moves on every step
 // that was waiting for it. The two are separate: an event can do both. An
@@ -63,11 +67,7 @@ func (e *Engine) Emit(ctx context.Context, ev Event, actor string) (*EventResult
 	}
 
 	out := &EventResult{Runs: []Triggered{}, Resumed: []Resumed{}}
-	err := e.pool.QueryRow(ctx, `
-		INSERT INTO inbound_events (workspace_id, type, source, key, data, sent_by)
-		VALUES ($1::uuid, $2, $3, NULLIF($4, ''), $5::jsonb, $6)
-		ON CONFLICT (workspace_id, type, key) WHERE key IS NOT NULL DO NOTHING
-		RETURNING id::text`, e.workspace, ev.Type, ev.Source, ev.ID, string(ev.Data), actor).Scan(&out.ID)
+	err := e.pool.QueryRow(ctx, emitSQL, e.workspace, ev.Type, ev.Source, ev.ID, string(ev.Data), actor).Scan(&out.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return e.seenBefore(ctx, ev, out)
 	}
@@ -121,17 +121,14 @@ type triggerCandidate struct {
 	triggers        []spec.Trigger
 }
 
+//go:embed sql/triggered_by.sql
+var triggeredBySQL string
+
 // triggeredBy lists every workflow in this workspace whose live version names
 // this type of event.
 func (e *Engine) triggeredBy(ctx context.Context, eventType string) ([]triggerCandidate, error) {
 	match, _ := json.Marshal([]map[string]string{{"event": eventType}})
-	rows, err := e.pool.Query(ctx, `
-		SELECT d.namespace, d.name, v.spec->'triggers'
-		FROM definitions d
-		JOIN aliases a ON a.definition_id = d.id AND a.name = 'live'
-		JOIN definition_versions v ON v.id = a.version_id
-		WHERE d.workspace_id = $1::uuid AND v.spec->'triggers' @> $2::jsonb
-		ORDER BY d.namespace, d.name`, e.workspace, string(match))
+	rows, err := e.pool.Query(ctx, triggeredBySQL, e.workspace, string(match))
 	if err != nil {
 		return nil, err
 	}
@@ -205,16 +202,11 @@ func (e *Engine) Events(ctx context.Context, limit int) (json.RawMessage, error)
 		FROM inbound_events WHERE workspace_id = $1::uuid ORDER BY received_at DESC LIMIT $2`, e.workspace, limit)
 }
 
+//go:embed sql/triggers.sql
+var triggersSQL string
+
 // Triggers lists what starts which workflows, from their live versions: an
 // event, or a schedule with the time it is next due.
 func (e *Engine) Triggers(ctx context.Context) (json.RawMessage, error) {
-	return e.list(ctx, `
-		SELECT t.value->>'event' AS event, t.value->>'schedule' AS schedule, d.namespace, d.name, v.version, t.value->>'when' AS "when",
-			s.next_at, s.last_at, s.last_error
-		FROM definitions d
-		JOIN aliases a ON a.definition_id = d.id AND a.name = 'live'
-		JOIN definition_versions v ON v.id = a.version_id
-		CROSS JOIN LATERAL jsonb_array_elements(COALESCE(v.spec->'triggers', '[]'::jsonb)) WITH ORDINALITY AS t(value, n)
-		LEFT JOIN schedules s ON s.definition_id = d.id AND s.trigger_index = t.n - 1
-		WHERE d.workspace_id = $1::uuid ORDER BY 1 NULLS LAST, 2, 3, 4`, e.workspace)
+	return e.list(ctx, triggersSQL, e.workspace)
 }

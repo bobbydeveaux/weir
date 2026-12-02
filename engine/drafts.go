@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	_ "embed" // for the queries in sql/
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -196,15 +197,14 @@ func nextTemplateVersion(ctx context.Context, q querier, workspace, key string) 
 	return next, err
 }
 
+//go:embed sql/live_version.sql
+var liveVersionSQL string
+
 // liveVersion is the version "live" points at, or 0 when the workflow has
 // never been published.
 func liveVersion(ctx context.Context, q querier, workspace, namespace, name string) (int, error) {
 	var version int
-	err := q.QueryRow(ctx, `
-		SELECT v.version FROM definitions d
-		JOIN aliases a ON a.definition_id = d.id AND a.name = 'live'
-		JOIN definition_versions v ON v.id = a.version_id
-		WHERE d.workspace_id = $1::uuid AND d.namespace = $2 AND d.name = $3`, workspace, namespace, name).Scan(&version)
+	err := q.QueryRow(ctx, liveVersionSQL, workspace, namespace, name).Scan(&version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}
@@ -476,18 +476,20 @@ func (e *Engine) DiscardDraft(ctx context.Context, id, by string, own bool) erro
 	})
 }
 
+//go:embed sql/drafts.sql
+var draftsSQL string
+
 // Drafts lists the workspace's drafts, newest first. State narrows the list
 // to one state; empty means all.
 func (e *Engine) Drafts(ctx context.Context, state string) (json.RawMessage, error) {
 	if state != "" && !slices.Contains(DraftStates, state) {
 		return nil, fmt.Errorf("a draft's state is one of %s, not %q", strings.Join(DraftStates, ", "), state)
 	}
-	return e.list(ctx, `
-		SELECT id, namespace, name, description, state, based_on_version, replaces, saved_by, saved_at,
-			closed_by, closed_at, published_version, jsonb_array_length(prompts) AS prompts
-		FROM drafts WHERE workspace_id = $1::uuid AND ($2 = '' OR state = $2)
-		ORDER BY saved_at DESC, id`, e.workspace, state)
+	return e.list(ctx, draftsSQL, e.workspace, state)
 }
+
+//go:embed sql/draft.sql
+var draftSQL string
 
 // Draft returns one draft, with its YAML and its prompts, and the workflow's
 // live version as it is now.
@@ -495,32 +497,16 @@ func (e *Engine) Draft(ctx context.Context, id string) (json.RawMessage, error) 
 	if !uuidText.MatchString(id) {
 		return nil, fmt.Errorf("draft %s: %w", id, ErrNotFound)
 	}
-	return e.one(ctx, "draft "+id, `
-		SELECT f.id, f.namespace, f.name, f.source AS definition, f.prompts, f.description, f.state, f.based_on_version,
-			f.replaces, f.saved_by, f.saved_at, f.closed_by, f.closed_at, f.published_version,
-			(SELECT v.version FROM definitions d
-				JOIN aliases a ON a.definition_id = d.id AND a.name = 'live'
-				JOIN definition_versions v ON v.id = a.version_id
-				WHERE d.workspace_id = f.workspace_id AND d.namespace = f.namespace AND d.name = f.name) AS live_version
-		FROM drafts f WHERE f.id = $1::uuid AND f.workspace_id = $2::uuid`, id, e.workspace)
+	return e.one(ctx, "draft "+id, draftSQL, id, e.workspace)
 }
+
+//go:embed sql/catalogue.sql
+var catalogueSQL string
 
 // Catalogue returns what the workspace has to build a workflow with: its
 // connections, its templates at their newest version, and its workflows at
 // their live version. Of a connection it gives the name, the kind and the
 // address, and nothing about how Weir signs in to it.
 func (e *Engine) Catalogue(ctx context.Context) (json.RawMessage, error) {
-	return e.one(ctx, "catalogue", `
-		SELECT
-			(SELECT COALESCE(jsonb_agg(jsonb_build_object('name', c.name, 'kind', c.kind, 'address', c.base_url) ORDER BY c.name), '[]'::jsonb)
-				FROM connections c WHERE c.workspace_id = $1::uuid) AS connections,
-			(SELECT COALESCE(jsonb_agg(jsonb_build_object('key', t.key, 'version',
-					(SELECT max(v.version) FROM template_versions v WHERE v.template_id = t.id)) ORDER BY t.key), '[]'::jsonb)
-				FROM templates t WHERE t.workspace_id = $1::uuid) AS templates,
-			(SELECT COALESCE(jsonb_agg(jsonb_build_object('namespace', d.namespace, 'name', d.name, 'live_version', v.version)
-					ORDER BY d.namespace, d.name), '[]'::jsonb)
-				FROM definitions d
-				JOIN aliases a ON a.definition_id = d.id AND a.name = 'live'
-				JOIN definition_versions v ON v.id = a.version_id
-				WHERE d.workspace_id = $1::uuid) AS workflows`, e.workspace)
+	return e.one(ctx, "catalogue", catalogueSQL, e.workspace)
 }
