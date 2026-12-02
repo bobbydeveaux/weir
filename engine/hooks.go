@@ -72,49 +72,19 @@ func (e *Engine) DeliverHooks(ctx context.Context, send func(context.Context, Ho
 	for ctx.Err() == nil {
 		found := false
 		err := e.inTx(ctx, func(tx pgx.Tx) error {
-			var id int64
-			var attempts int
-			var workspace, payload string
-			err := tx.QueryRow(ctx, `
-				SELECT o.id, o.attempts, r.workspace_id::text, o.payload::text
-				FROM outbox o JOIN runs r ON r.id = o.run_id
-				WHERE o.kind = 'hook' AND o.delivered_at IS NULL AND o.failed_at IS NULL AND o.next_at <= now()
-				ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 1`).Scan(&id, &attempts, &workspace, &payload)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
+			h, err := nextHook(ctx, tx)
+			if err != nil || h == nil {
 				return err
 			}
 			found = true
-			var p struct {
-				Connection string          `json:"connection"`
-				Path       string          `json:"path"`
-				Body       json.RawMessage `json:"body"`
-				Secret     string          `json:"secret"`
-			}
-			if err := json.Unmarshal([]byte(payload), &p); err != nil {
-				return err
-			}
-			to, sendErr := e.endpoint(ctx, tx, workspace, p.Connection)
+			to, sendErr := e.endpoint(ctx, tx, h.workspace, h.Connection)
 			if sendErr == nil {
-				sendErr = send(ctx, HookDelivery{ID: fmt.Sprintf("hook-%d", id), URL: to.URL + p.Path, Body: p.Body, To: to, Secret: p.Secret})
+				sendErr = send(ctx, HookDelivery{ID: fmt.Sprintf("hook-%d", h.id), URL: to.URL + h.Path, Body: h.Body, To: to, Secret: h.Secret})
 			}
 			if sendErr == nil {
 				delivered++
-				_, err = tx.Exec(ctx, `UPDATE outbox SET delivered_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = $1`, id)
-				return err
 			}
-			if attempts+1 >= maxHookAttempts {
-				_, err = tx.Exec(ctx, `UPDATE outbox SET failed_at = now(), attempts = attempts + 1, last_error = $2 WHERE id = $1`, id, sendErr.Error())
-				return err
-			}
-			// Wait 5s, 10s, 20s and so on before the next try.
-			wait := 5 * (1 << attempts)
-			_, err = tx.Exec(ctx, `
-				UPDATE outbox SET attempts = attempts + 1, last_error = $2, next_at = now() + make_interval(secs => $3::float8)
-				WHERE id = $1`, id, sendErr.Error(), float64(wait))
-			return err
+			return settleHook(ctx, tx, h, sendErr)
 		})
 		if err != nil {
 			return delivered, err
@@ -124,4 +94,57 @@ func (e *Engine) DeliverHooks(ctx context.Context, send func(context.Context, Ho
 		}
 	}
 	return delivered, nil
+}
+
+// dueHook is a hook in the outbox that is due to be sent.
+type dueHook struct {
+	id        int64
+	attempts  int
+	workspace string
+
+	Connection string          `json:"connection"`
+	Path       string          `json:"path"`
+	Body       json.RawMessage `json:"body"`
+	Secret     string          `json:"secret"`
+}
+
+// nextHook takes the oldest hook that is due and holds its row, so that
+// nobody else sends it. It returns nil when none is due.
+func nextHook(ctx context.Context, tx pgx.Tx) (*dueHook, error) {
+	h := &dueHook{}
+	var payload string
+	err := tx.QueryRow(ctx, `
+		SELECT o.id, o.attempts, r.workspace_id::text, o.payload::text
+		FROM outbox o JOIN runs r ON r.id = o.run_id
+		WHERE o.kind = 'hook' AND o.delivered_at IS NULL AND o.failed_at IS NULL AND o.next_at <= now()
+		ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 1`).Scan(&h.id, &h.attempts, &h.workspace, &payload)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(payload), h); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// settleHook records how sending a hook went: delivered, to be tried again
+// later, or given up on after the last try.
+func settleHook(ctx context.Context, tx pgx.Tx, h *dueHook, sendErr error) error {
+	if sendErr == nil {
+		_, err := tx.Exec(ctx, `UPDATE outbox SET delivered_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = $1`, h.id)
+		return err
+	}
+	if h.attempts+1 >= maxHookAttempts {
+		_, err := tx.Exec(ctx, `UPDATE outbox SET failed_at = now(), attempts = attempts + 1, last_error = $2 WHERE id = $1`, h.id, sendErr.Error())
+		return err
+	}
+	// Wait 5s, 10s, 20s and so on before the next try.
+	wait := 5 * (1 << h.attempts)
+	_, err := tx.Exec(ctx, `
+		UPDATE outbox SET attempts = attempts + 1, last_error = $2, next_at = now() + make_interval(secs => $3::float8)
+		WHERE id = $1`, h.id, sendErr.Error(), float64(wait))
+	return err
 }

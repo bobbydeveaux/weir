@@ -122,24 +122,7 @@ func (e *Engine) takeEvent(ctx context.Context, tx pgx.Tx, att *attemptRow, ev i
 // its own.
 func (e *Engine) resumeWaiting(ctx context.Context, ev inboundEvent) ([]Resumed, error) {
 	out := []Resumed{}
-	var attempts []string
-	err := e.inTx(ctx, func(tx pgx.Tx) error {
-		// A step that is part-way through starting to wait finishes first,
-		// and is then in this list. One that starts later looks back and
-		// finds the event for itself.
-		if err := lockEvents(ctx, tx, e.workspace, ev.typ); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `
-			SELECT w.attempt_id::text FROM event_waits w JOIN attempts a ON a.id = w.attempt_id
-			WHERE w.workspace_id = $1::uuid AND w.event_type = $2 AND w.event_id IS NULL AND a.status = 'waiting'
-			ORDER BY w.created_at`, e.workspace, ev.typ)
-		if err != nil {
-			return err
-		}
-		attempts, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	})
+	attempts, err := e.waitingFor(ctx, ev.typ)
 	if err != nil {
 		return out, err
 	}
@@ -150,42 +133,9 @@ func (e *Engine) resumeWaiting(ctx context.Context, ev inboundEvent) ([]Resumed,
 	for _, id := range attempts {
 		var r *Resumed
 		err := e.inTx(ctx, func(tx pgx.Tx) error {
-			att := &attemptRow{id: id}
-			err := tx.QueryRow(ctx, `SELECT step_id::text, number FROM attempts WHERE id = $1::uuid AND status = 'waiting' FOR UPDATE`,
-				id).Scan(&att.stepID, &att.number)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil // it stopped waiting in the meantime
-			}
-			if err != nil {
-				return err
-			}
-			step, err := e.loadStep(ctx, tx, att.stepID)
-			if err != nil {
-				return err
-			}
-			run, err := e.loadRun(ctx, tx, step.runID)
-			if err != nil {
-				return err
-			}
-			st, err := stepSpec(run, step)
-			if err != nil || run.workspace != e.workspace || st.Resume != spec.ResumeEvent || st.Event != ev.typ {
-				return nil
-			}
-			scope, err := e.scope(ctx, tx, run)
-			if err != nil {
-				return err
-			}
-			scope.Event = eventScope
-			ok, err := spec.EvalBool(st.When, scope)
-			if err != nil {
-				r = &Resumed{RunID: run.id, Step: step.key, Error: "when: " + err.Error()}
-				return nil
-			}
-			if !ok {
-				return nil
-			}
-			r = &Resumed{RunID: run.id, Step: step.key}
-			return e.takeEvent(ctx, tx, att, ev)
+			var err error
+			r, err = e.offerEvent(ctx, tx, id, ev, eventScope)
+			return err
 		})
 		if err != nil {
 			r = &Resumed{Error: "attempt " + id + ": " + err.Error()}
@@ -195,4 +145,69 @@ func (e *Engine) resumeWaiting(ctx context.Context, ev inboundEvent) ([]Resumed,
 		}
 	}
 	return out, nil
+}
+
+// waitingFor lists the attempts in this workspace that are waiting for an
+// event of the given type, oldest first.
+func (e *Engine) waitingFor(ctx context.Context, eventType string) ([]string, error) {
+	var attempts []string
+	err := e.inTx(ctx, func(tx pgx.Tx) error {
+		// A step that is part-way through starting to wait finishes first,
+		// and is then in this list. One that starts later looks back and
+		// finds the event for itself.
+		if err := lockEvents(ctx, tx, e.workspace, eventType); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT w.attempt_id::text FROM event_waits w JOIN attempts a ON a.id = w.attempt_id
+			WHERE w.workspace_id = $1::uuid AND w.event_type = $2 AND w.event_id IS NULL AND a.status = 'waiting'
+			ORDER BY w.created_at`, e.workspace, eventType)
+		if err != nil {
+			return err
+		}
+		attempts, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return attempts, err
+}
+
+// offerEvent gives an event to one waiting attempt, which takes it if its
+// step's rule says the event is the one it wants. It returns what to report:
+// nil when the attempt is no longer waiting for this event or does not want
+// it.
+func (e *Engine) offerEvent(ctx context.Context, tx pgx.Tx, id string, ev inboundEvent, eventScope map[string]any) (*Resumed, error) {
+	att := &attemptRow{id: id}
+	err := tx.QueryRow(ctx, `SELECT step_id::text, number FROM attempts WHERE id = $1::uuid AND status = 'waiting' FOR UPDATE`,
+		id).Scan(&att.stepID, &att.number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil // it stopped waiting in the meantime
+	}
+	if err != nil {
+		return nil, err
+	}
+	step, err := e.loadStep(ctx, tx, att.stepID)
+	if err != nil {
+		return nil, err
+	}
+	run, err := e.loadRun(ctx, tx, step.runID)
+	if err != nil {
+		return nil, err
+	}
+	st, err := stepSpec(run, step)
+	if err != nil || run.workspace != e.workspace || st.Resume != spec.ResumeEvent || st.Event != ev.typ {
+		return nil, nil
+	}
+	scope, err := e.scope(ctx, tx, run)
+	if err != nil {
+		return nil, err
+	}
+	scope.Event = eventScope
+	ok, err := spec.EvalBool(st.When, scope)
+	if err != nil {
+		return &Resumed{RunID: run.id, Step: step.key, Error: "when: " + err.Error()}, nil
+	}
+	if !ok {
+		return nil, nil
+	}
+	return &Resumed{RunID: run.id, Step: step.key}, e.takeEvent(ctx, tx, att, ev)
 }

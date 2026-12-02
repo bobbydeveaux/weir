@@ -63,76 +63,27 @@ func (e *Engine) Emit(ctx context.Context, ev Event, actor string) (*EventResult
 	}
 
 	out := &EventResult{Runs: []Triggered{}, Resumed: []Resumed{}}
-	var started, resumed string
 	err := e.pool.QueryRow(ctx, `
 		INSERT INTO inbound_events (workspace_id, type, source, key, data, sent_by)
 		VALUES ($1::uuid, $2, $3, NULLIF($4, ''), $5::jsonb, $6)
 		ON CONFLICT (workspace_id, type, key) WHERE key IS NOT NULL DO NOTHING
 		RETURNING id::text`, e.workspace, ev.Type, ev.Source, ev.ID, string(ev.Data), actor).Scan(&out.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Seen before: report what it did then.
-		err = e.pool.QueryRow(ctx, `
-			SELECT id::text, started::text, resumed::text FROM inbound_events
-			WHERE workspace_id = $1::uuid AND type = $2 AND key = $3`, e.workspace, ev.Type, ev.ID).Scan(&out.ID, &started, &resumed)
-		if err != nil {
-			return nil, err
-		}
-		out.Duplicate = true
-		if err := json.Unmarshal([]byte(resumed), &out.Resumed); err != nil {
-			return nil, err
-		}
-		return out, json.Unmarshal([]byte(started), &out.Runs)
+		return e.seenBefore(ctx, ev, out)
 	}
 	if err != nil {
 		return nil, err
 	}
 
-	// Every workflow whose live version names this type of event.
-	match, _ := json.Marshal([]map[string]string{{"event": ev.Type}})
-	rows, err := e.pool.Query(ctx, `
-		SELECT d.namespace, d.name, v.spec->'triggers'
-		FROM definitions d
-		JOIN aliases a ON a.definition_id = d.id AND a.name = 'live'
-		JOIN definition_versions v ON v.id = a.version_id
-		WHERE d.workspace_id = $1::uuid AND v.spec->'triggers' @> $2::jsonb
-		ORDER BY d.namespace, d.name`, e.workspace, string(match))
+	candidates, err := e.triggeredBy(ctx, ev.Type)
 	if err != nil {
 		return nil, err
 	}
-	type candidate struct {
-		namespace, name string
-		triggers        []spec.Trigger
-	}
-	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
-		var c candidate
-		var raw string
-		if err := row.Scan(&c.namespace, &c.name, &raw); err != nil {
-			return c, err
-		}
-		return c, json.Unmarshal([]byte(raw), &c.triggers)
-	})
-	if err != nil {
-		return nil, err
-	}
-
 	scope := spec.Scope{Event: map[string]any{"type": ev.Type, "id": ev.ID, "source": ev.Source, "data": data}}
 	for _, c := range candidates {
-		input, matched, err := matchTrigger(c.triggers, ev, scope)
-		if err == nil && !matched {
-			continue
+		if t, matched := e.trigger(ctx, c, ev, scope, actor, out.ID); matched {
+			out.Runs = append(out.Runs, t)
 		}
-		t := Triggered{Namespace: c.namespace, Name: c.name}
-		if err == nil {
-			// The event's own id makes the run safe to ask for twice.
-			t.RunID, _, err = e.StartRun(ctx, StartRequest{
-				Namespace: c.namespace, Name: c.name, Input: input,
-				Requester: actor, IdempotencyKey: "event:" + out.ID,
-			})
-		}
-		if err != nil {
-			t.Error = err.Error()
-		}
-		out.Runs = append(out.Runs, t)
 	}
 	out.Resumed, err = e.resumeWaiting(ctx, inboundEvent{
 		id: out.ID, typ: ev.Type, source: ev.Source, key: ev.ID,
@@ -146,6 +97,74 @@ func (e *Engine) Emit(ctx context.Context, ev Event, actor string) (*EventResult
 	_, err = e.pool.Exec(ctx, `UPDATE inbound_events SET started = $2::jsonb, resumed = $3::jsonb WHERE id = $1::uuid`,
 		out.ID, string(raw), string(moved))
 	return out, err
+}
+
+// seenBefore fills out with what an event did when it was first received.
+func (e *Engine) seenBefore(ctx context.Context, ev Event, out *EventResult) (*EventResult, error) {
+	var started, resumed string
+	err := e.pool.QueryRow(ctx, `
+		SELECT id::text, started::text, resumed::text FROM inbound_events
+		WHERE workspace_id = $1::uuid AND type = $2 AND key = $3`, e.workspace, ev.Type, ev.ID).Scan(&out.ID, &started, &resumed)
+	if err != nil {
+		return nil, err
+	}
+	out.Duplicate = true
+	if err := json.Unmarshal([]byte(resumed), &out.Resumed); err != nil {
+		return nil, err
+	}
+	return out, json.Unmarshal([]byte(started), &out.Runs)
+}
+
+// triggerCandidate is a workflow whose live version names a type of event.
+type triggerCandidate struct {
+	namespace, name string
+	triggers        []spec.Trigger
+}
+
+// triggeredBy lists every workflow in this workspace whose live version names
+// this type of event.
+func (e *Engine) triggeredBy(ctx context.Context, eventType string) ([]triggerCandidate, error) {
+	match, _ := json.Marshal([]map[string]string{{"event": eventType}})
+	rows, err := e.pool.Query(ctx, `
+		SELECT d.namespace, d.name, v.spec->'triggers'
+		FROM definitions d
+		JOIN aliases a ON a.definition_id = d.id AND a.name = 'live'
+		JOIN definition_versions v ON v.id = a.version_id
+		WHERE d.workspace_id = $1::uuid AND v.spec->'triggers' @> $2::jsonb
+		ORDER BY d.namespace, d.name`, e.workspace, string(match))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (triggerCandidate, error) {
+		var c triggerCandidate
+		var raw string
+		if err := row.Scan(&c.namespace, &c.name, &raw); err != nil {
+			return c, err
+		}
+		return c, json.Unmarshal([]byte(raw), &c.triggers)
+	})
+}
+
+// trigger starts a run of a workflow if one of its triggers matches the
+// event. It reports false when none does. A trigger that cannot be worked
+// out, or a run that cannot be started, is reported in what it returns.
+func (e *Engine) trigger(ctx context.Context, c triggerCandidate, ev Event, scope spec.Scope, actor, eventID string) (Triggered, bool) {
+	t := Triggered{Namespace: c.namespace, Name: c.name}
+	input, matched, err := matchTrigger(c.triggers, ev, scope)
+	if err == nil && !matched {
+		return t, false
+	}
+	if err == nil {
+		// The event's own id makes the run safe to ask for twice.
+		t.RunID, _, err = e.StartRun(ctx, StartRequest{
+			Namespace: c.namespace, Name: c.name, Input: input,
+			Requester: actor, IdempotencyKey: "event:" + eventID,
+		})
+	}
+	if err != nil {
+		t.Error = err.Error()
+	}
+	return t, true
 }
 
 // matchTrigger returns the run input from the first trigger that matches.
