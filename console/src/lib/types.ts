@@ -207,6 +207,53 @@ export interface DefinitionDetail {
 	aliases: DefinitionAlias[];
 }
 
+// --- drafts ---------------------------------------------------------------------
+
+export type DraftState = 'open' | 'published' | 'discarded' | 'superseded';
+
+/** A prompt a draft adds, with the version it will be published as. */
+export interface DraftPrompt extends TemplateBody {
+	key: string;
+	version: number;
+}
+
+export interface DraftSummary {
+	id: string;
+	namespace: string;
+	name: string;
+	/** What was asked for, in plain words. */
+	description: string;
+	state: DraftState;
+	/** The live version it was written against. Null when there was none. */
+	based_on_version: number | null;
+	replaces: string | null;
+	saved_by: string;
+	saved_at: string;
+	closed_by: string | null;
+	closed_at: string | null;
+	published_version: number | null;
+	/** How many prompts it adds. */
+	prompts: number;
+}
+
+export interface Draft extends Omit<DraftSummary, 'prompts'> {
+	/** The workflow's YAML, exactly as it was saved. */
+	definition: string;
+	prompts: DraftPrompt[];
+	/** The workflow's live version now. Null when it has never been published. */
+	live_version: number | null;
+	warnings: string[];
+	not_yet_enforced: string[];
+	/** What the workflow names outside itself, read from the parsed definition. */
+	uses: { handlers: string[]; connections: string[]; prompts: string[]; tools: string[]; shell_hosts: string[] };
+}
+
+export interface Published {
+	namespace: string;
+	name: string;
+	version: number;
+}
+
 // --- runs ----------------------------------------------------------------------
 
 /** One row of GET /v1/runs. */

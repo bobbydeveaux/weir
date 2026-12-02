@@ -198,6 +198,19 @@ func Parse(source []byte) (*Definition, error) {
 	return &def, nil
 }
 
+// WellFormed reports whether source can be read as YAML at all, whatever it
+// holds. A definition with an unknown key is well formed, and not valid.
+func WellFormed(source []byte) error {
+	var doc map[string]any
+	if err := yaml.Unmarshal(source, &doc); err != nil {
+		return err
+	}
+	if doc == nil {
+		return errors.New("it is empty")
+	}
+	return nil
+}
+
 // ValidateOptions supplies what Validate cannot know from the document alone.
 type ValidateOptions struct {
 	// HandlerExists reports whether a deterministic handler is registered.
@@ -221,6 +234,15 @@ var (
 // Validate checks every rule a definition must obey before it is published.
 // It returns all the problems it finds, not just the first.
 func (d *Definition) Validate(opts ValidateOptions) error {
+	if problems := d.Problems(opts); len(problems) > 0 {
+		return errors.New("definition is not valid:\n  - " + strings.Join(problems, "\n  - "))
+	}
+	return nil
+}
+
+// Problems lists every rule the definition breaks, each naming the step and
+// the field it is about. It is empty for a definition that is valid.
+func (d *Definition) Problems(opts ValidateOptions) []string {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 
@@ -324,10 +346,7 @@ func (d *Definition) Validate(opts ValidateOptions) error {
 		}
 	}
 
-	if len(problems) > 0 {
-		return errors.New("definition is not valid:\n  - " + strings.Join(problems, "\n  - "))
-	}
-	return nil
+	return problems
 }
 
 func validateEnvelope(s *Step, at string, ids map[string]bool, add func(string, ...any)) {
@@ -396,7 +415,7 @@ func validateDecide(s *Step, at string, add func(string, ...any)) {
 	if s.Provider != "" && !slices.Contains(DecideProviders, s.Provider) {
 		add("%s: provider %q is not known; it must be one of %s", at, s.Provider, strings.Join(DecideProviders, ", "))
 	}
-	forbid(s, at, add, "decide", fieldsExcept("template", "labels", "confidence", "default", "tier", "provider", "describe"))
+	forbid(s, at, add, "decide", fieldsExcept(KindFields[KindDecide]...))
 }
 
 func validateAI(s *Step, at string, opts ValidateOptions, add func(string, ...any)) {
@@ -460,7 +479,7 @@ func validateAI(s *Step, at string, opts ValidateOptions, add func(string, ...an
 			add("%s: a step with a workspace cannot also list files; what it needs must be in the directory it is given", at)
 		}
 	}
-	forbid(s, at, add, "ai", fieldsExcept("prompt", "tier", "tools", "budget", "files", "writes", "shell", "workspace"))
+	forbid(s, at, add, "ai", fieldsExcept(KindFields[KindAI]...))
 }
 
 func validateDeterministic(s *Step, at string, opts ValidateOptions, add func(string, ...any)) {
@@ -477,7 +496,7 @@ func validateDeterministic(s *Step, at string, opts ValidateOptions, add func(st
 			add("%s: %s", at, problem)
 		}
 	}
-	forbid(s, at, add, "deterministic", fieldsExcept("handler"))
+	forbid(s, at, add, "deterministic", fieldsExcept(KindFields[KindDeterministic]...))
 }
 
 func validateHuman(s *Step, at string, add func(string, ...any)) {
@@ -498,7 +517,7 @@ func validateHuman(s *Step, at string, add func(string, ...any)) {
 	if len(s.Escalate) > 0 && s.Timeout == "" {
 		add("%s: a human step with an escalation chain must also set a timeout", at)
 	}
-	forbid(s, at, add, "human", fieldsExcept("assign", "escalate", "outcomes"))
+	forbid(s, at, add, "human", fieldsExcept(KindFields[KindHuman]...))
 }
 
 func validateExternal(s *Step, at string, add func(string, ...any)) {
@@ -558,7 +577,7 @@ func validateExternal(s *Step, at string, add func(string, ...any)) {
 	default:
 		add("%s: resume must be callback, poll or event", at)
 	}
-	forbid(s, at, add, "external", fieldsExcept("connection", "call", "resume", "poll", "event", "when"))
+	forbid(s, at, add, "external", fieldsExcept(KindFields[KindExternal]...))
 }
 
 // Hook tells an application about moments in a run. Weir posts to Path on

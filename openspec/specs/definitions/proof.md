@@ -16,3 +16,4 @@ Which test proves each requirement. `make spec` checks that every requirement is
 | Publishing says what it accepts but does not enforce | `spec/definition_test.go:TestUnsupportedNamesWhatIsAcceptedButNotEnforced`, `spec/definition_test.go:TestUnsupportedLeavesOutABudgetThatIsEnforced`, `api/api_test.go:TestPublishingSaysWhatIsNotEnforced` (every entry of the list is asserted where it is built; the reply to a publish is asserted for `tiers` and `budget.minutes` only) |
 | A step that waits on checks must set a timeout | `api/githubchecks_test.go:TestPublishingChecksAStepThatWaitsOrMerges` |
 | Publishing warns of a loop with no limit | `api/githubchecks_test.go:TestARuleStopsALoopAndAHandlerAsksToBeRunAgain` (the warning is asserted on what publishing returns to the engine's caller, not over the API) |
+| A definition can be checked without being published | `api/drafts_test.go:TestADefinitionIsCheckedWithoutBeingPublished` |

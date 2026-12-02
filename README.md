@@ -24,6 +24,8 @@ Then follow [the support inbox example](examples/support-inbox), which classifie
 | Area | What is built |
 | --- | --- |
 | Definitions | YAML workflows, checked when published; immutable versions; a `live` alias |
+| Drafts | A workflow can be checked without publishing it, and saved as a draft for someone else to publish, with the prompts it adds |
+| Writing from chat | An MCP endpoint (`/mcp`) through which a chat assistant reads the contract and the workspace's catalogue, checks a workflow, saves it as a draft and, with a writer's key, publishes it |
 | Expressions | CEL, for `next` rules, input mappings, triggers and poll conditions |
 | `deterministic` steps | Registered handlers, retries with backoff, an idempotency key per step |
 | `decide` steps | One label from a closed list; an unsure, wrong or failed answer becomes the default. Answered by a small model or a decision model (Jev, Gemini Decisions), chosen per step |
@@ -91,6 +93,8 @@ To make one real call through the Claude command line: `WEIR_TEST_CLAUDE=1 go te
 | `WEIR_DATABASE_URL` | Postgres connection string | required, unless the database is given in parts |
 | `WEIR_HTTP_ADDR` | Address the API listens on | `:8080` |
 | `WEIR_PUBLIC_URL` | Address third parties use to reach the API | `http://localhost` plus the port |
+| `WEIR_CONSOLE_URL` | Address people open the console at, for the link to a draft's review page. It is also the only web page `/mcp` answers: with none set, `/mcp` refuses every request from a browser page | `WEIR_PUBLIC_URL` when this server serves the console, otherwise none |
+| `WEIR_MCP` | What a chat assistant may do at `/mcp`: `on` (whatever its key's role allows), `drafts` (the same, but nothing is published) or `off` | `on` |
 | `WEIR_RUNNER` | How `ai` and `decide` steps run: `cli` or `fake`. `api` is accepted as a name and refused when the server starts: it is not built | `cli` |
 | `WEIR_TYPESAFE_KEY` | API key for Jev. When set, `decide` steps use Jev unless they name another provider | none |
 | `WEIR_GEMINI_API_KEY` | API key for Gemini Decisions, for `decide` steps with `provider: gemini-decision` | none |
@@ -177,7 +181,7 @@ curl $WEIR/v1/runs -H "Authorization: Bearer weir_3f9c…"
 ```
 
 - A key belongs to one workspace. It needs no `X-Weir-Workspace` header, and naming another workspace is refused.
-- Roles: a `reader` reads; a `writer` also publishes, starts, decides, resumes and cancels; an `admin` also manages the workspace's keys. Only the admin key creates workspaces.
+- Roles: a `reader` reads; a `proposer` also saves drafts, and may discard one it saved; a `writer` also publishes, starts, decides, resumes and cancels; an `admin` also manages the workspace's keys. Only the admin key creates workspaces.
 - A key acts as itself: its name is the actor on everything it does. A key made with `--act-as` may name the person it is acting for in `X-Weir-Actor`, which is for an application with its own sign-in.
 - Callbacks and an agent's tool calls carry a one-time token for a single attempt and need no key.
 
@@ -208,6 +212,70 @@ export WEIR_PROXY_USER_HEADER=X-Goog-Authenticated-User-Email
 - `WEIR_API_PREFIX=/api` makes the API answer under `/api/v1` as well, for a proxy that only passes on addresses under a path of its own. Build the console for it with `VITE_WEIR_API_BASE=/api/v1 npm run build`.
 
 Not yet: sign-in of Weir's own, roles for people, and checking the proxy's signature.
+
+### Checking a workflow, and drafts
+
+A draft is how a workflow is suggested by someone, or something, that should not publish it: a person with the `proposer` role, or a chat assistant. It is the YAML, any prompts it adds, and what was asked for in plain words. A draft is never run, and what was saved never changes.
+
+```sh
+# Check a definition. Nothing is stored, and any role may ask.
+curl -X POST $WEIR/v1/definitions/check -H "Authorization: Bearer $KEY" --data-binary @workflow.yaml
+# {"ok": false, "problems": ["step reply: an ai step must declare a budget in usd"], "warnings": [], "not_yet_enforced": []}
+
+# Save a draft, with a prompt it needs that is not published yet.
+curl -X POST $WEIR/v1/drafts -H "Authorization: Bearer $KEY" -d '{
+  "description": "Answer each support message, and have a lead approve the reply",
+  "definition": "weir: \"0.1\"\n...",
+  "prompts": [{"key": "reply", "user": "Answer {{input.message}}"}]
+}'
+# {"id": "5b0c…", "state": "open", "may_publish": false, "review_url": "https://weir.example.com/drafts/5b0c…"}
+
+curl -X POST $WEIR/v1/drafts/5b0c…/publish -H "Authorization: Bearer $WRITER_KEY"   # or /discard
+```
+
+- **A draft is checked as publishing would check it.** One with a problem is refused with every problem, and nothing is stored.
+- **A new prompt is named at the version it will get.** If `reply` is at version 3, the draft's YAML says `reply@4`. For a key that was never published it says `reply@1`. The error tells you the number if you get it wrong.
+- **Publishing a draft publishes its prompts and its workflow together,** or none of them. It needs the `writer` role. The new version records the draft it came from.
+- **A draft goes stale.** If the workflow, or a prompt the draft adds, has been published by someone else since the draft was saved, publishing it is refused with 409: what was reviewed is no longer what would happen. Save it again.
+- **A changed draft is a new draft.** Name the one it takes the place of in `replaces`, and that one becomes `superseded`. A proposer replaces and discards only its own drafts. "Its own" goes by the name the key acts as, so a proposer key made with `--act-as` is trusted to say who it is acting for.
+- **Two publishes never cross.** A draft is refused as out of date if the workflow, or a prompt it adds, is published by someone else first, even at the same moment.
+- `GET /v1/drafts` lists them, newest first, and `?state=open` narrows the list. `GET /v1/drafts/{id}` returns one with its YAML.
+
+The console lists drafts under **Drafts**. A draft's page shows what was asked for, any warning, the handlers, connections, prompts, agent tools and shell hosts the workflow names (read by the server from the parsed YAML, and returned as `uses`), what it adds and removes against the live version, and each new prompt. Publish and Discard are on that page. `review_url` is its address.
+
+### Writing a workflow from chat
+
+Weir answers the Model Context Protocol at `/mcp`, so a person's chat assistant can write a workflow for them. The assistant is told how a definition is written and what the workspace has, checks what it writes, and saves it as a draft.
+
+```sh
+# Claude Code, with a key of the person's own
+claude mcp add --transport http weir https://weir.example.com/mcp --header "Authorization: Bearer $KEY"
+```
+
+Then ask in plain words: "make me a workflow that drafts a reply to each complaint and has a team lead approve it".
+
+| Tool | What it does | Least role |
+| --- | --- | --- |
+| `weir_contract` | How a definition is written, with an example | `reader` |
+| `weir_catalogue` | The handlers, tools, connections, prompts and workflows the workspace has | `reader` |
+| `weir_get_workflow`, `weir_get_template` | A published workflow's YAML; a prompt's versions | `reader` |
+| `weir_check_draft` | Checks a workflow and stores nothing | `reader` |
+| `weir_save_draft` | Saves a draft for review. A proposer replaces only its own | `proposer` |
+| `weir_list_drafts`, `weir_get_draft` | Reads drafts | `reader` |
+| `weir_discard_draft` | Closes a draft. A proposer closes only its own | `proposer` |
+| `weir_publish_draft` | Publishes a saved draft, by its id | `writer` |
+
+- **A tool does what the key's role allows over the API, and no more.** Give a person who should only suggest a `proposer` key: their assistant can save drafts, and is told a writer must publish.
+- **Publishing from chat takes a draft's id, never YAML.** So what goes live was saved first and can be read afterwards, with who asked and what for. The version records that it was published through `/mcp`.
+- **`WEIR_MCP=drafts`** takes the publish tool away, for a server where every publish should be a person's own request to the API or the console. `WEIR_MCP=off` switches `/mcp` off.
+- **No tool starts a run, decides a task, or makes a connection or a key.**
+- A chat assistant reads text nobody vetted, and can be talked into things. The catalogue's tool descriptions are written by whoever runs those tools. The limits above are what stand between that and a live workflow, so think before giving an assistant a `writer` key.
+- **A web page cannot call `/mcp`**, unless it is the console at `WEIR_CONSOLE_URL`: a request with any other `Origin` is answered 403. An assistant that is not a page sends none.
+- It is the streamable HTTP transport with no session. Under `WEIR_API_PREFIX=/api` it is at `/api/mcp`.
+
+Proven with Claude Code on 1 December 2026: a proposer's key drafted a four-step workflow with a new prompt, was refused when asked to publish, and a writer's key published the same draft from chat.
+
+Not yet: signing in with OAuth, which a chat client that takes only OAuth connectors needs. Starting runs and deciding tasks from chat.
 
 ### Credentials for connections
 

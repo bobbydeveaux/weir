@@ -7,6 +7,9 @@ import type {
 	Connection,
 	DefinitionDetail,
 	DefinitionSummary,
+	Draft,
+	DraftSummary,
+	Published,
 	InboundEvent,
 	Registry,
 	TriggerRow,
@@ -213,6 +216,11 @@ export const api = {
 
 	templates: () => request<TemplateSummary[]>('GET', '/templates'),
 	template: (key: string) => request<TemplateDetail>('GET', `/templates/${enc(key)}`),
+
+	drafts: (state?: string) => request<DraftSummary[] | null>('GET', '/drafts', { query: { state } }).then((d) => d ?? []),
+	draft: (id: string) => request<Draft>('GET', `/drafts/${enc(id)}`),
+	publishDraft: (id: string) => request<Published>('POST', `/drafts/${enc(id)}/publish`, { write: true }),
+	discardDraft: (id: string) => request<{ state: string }>('POST', `/drafts/${enc(id)}/discard`, { write: true }),
 
 	connections: () => request<Connection[]>('GET', '/connections'),
 	usage: (days: number, namespace?: string) => request<Usage>('GET', '/usage', { query: { days, namespace } }),

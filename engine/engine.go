@@ -102,6 +102,9 @@ type Workspace struct {
 	Runs      int `json:"runs"`
 }
 
+// Slug is the name of the workspace this engine works in, as people write it.
+func (e *Engine) Slug() string { return e.slug }
+
 // In returns an engine for the workspace with the given slug. It shares this
 // engine's database and settings.
 func (e *Engine) In(ctx context.Context, slug string) (*Engine, error) {
@@ -174,6 +177,32 @@ var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 // PublishTemplate stores body as the next immutable version of the template
 // named key and returns that version number.
 func (e *Engine) PublishTemplate(ctx context.Context, key string, body Template, by string) (int, error) {
+	var version int
+	err := e.inTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		version, err = publishTemplate(ctx, tx, e.workspace, key, body, by)
+		return err
+	})
+	return version, err
+}
+
+// publishTemplate stores the next version of a template within a transaction.
+// lockTemplate makes sure a prompt's row exists and holds it until the
+// transaction ends, so that only one publish of the key happens at a time.
+// Whatever is read after it sees every version already published.
+func lockTemplate(ctx context.Context, tx pgx.Tx, workspace, key string) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `
+		INSERT INTO templates (workspace_id, key) VALUES ($1::uuid, $2)
+		ON CONFLICT (workspace_id, key) DO UPDATE SET key = EXCLUDED.key
+		RETURNING id::text`, workspace, key).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("store template %q: %w", key, err)
+	}
+	return id, nil
+}
+
+func publishTemplate(ctx context.Context, tx pgx.Tx, workspace, key string, body Template, by string) (int, error) {
 	if body.Effort != "" && !slices.Contains(Efforts, body.Effort) {
 		return 0, fmt.Errorf("template %s: effort %q is not one of %s", key, body.Effort, strings.Join(Efforts, ", "))
 	}
@@ -181,22 +210,16 @@ func (e *Engine) PublishTemplate(ctx context.Context, key string, body Template,
 	if err != nil {
 		return 0, err
 	}
+	id, err := lockTemplate(ctx, tx, workspace, key)
+	if err != nil {
+		return 0, err
+	}
 	var version int
-	err = e.inTx(ctx, func(tx pgx.Tx) error {
-		var id string
-		err := tx.QueryRow(ctx, `
-			INSERT INTO templates (workspace_id, key) VALUES ($1::uuid, $2)
-			ON CONFLICT (workspace_id, key) DO UPDATE SET key = EXCLUDED.key
-			RETURNING id::text`, e.workspace, key).Scan(&id)
-		if err != nil {
-			return fmt.Errorf("store template %q: %w", key, err)
-		}
-		return tx.QueryRow(ctx, `
-			INSERT INTO template_versions (template_id, version, body, body_hash, published_by)
-			SELECT $1::uuid, COALESCE(MAX(version), 0) + 1, $2::jsonb, $3, $4
-			FROM template_versions WHERE template_id = $1::uuid
-			RETURNING version`, id, string(raw), hashHex(raw), by).Scan(&version)
-	})
+	err = tx.QueryRow(ctx, `
+		INSERT INTO template_versions (template_id, version, body, body_hash, published_by)
+		SELECT $1::uuid, COALESCE(MAX(version), 0) + 1, $2::jsonb, $3, $4
+		FROM template_versions WHERE template_id = $1::uuid
+		RETURNING version`, id, string(raw), hashHex(raw), by).Scan(&version)
 	return version, err
 }
 
@@ -315,37 +338,80 @@ type Published struct {
 // Publish validates source and stores it as the next immutable version of its
 // definition. The alias "live" is moved to the new version.
 func (e *Engine) Publish(ctx context.Context, source []byte, by string) (*Published, error) {
-	def, err := spec.Parse(source)
+	def, specJSON, err := e.prepare(ctx, e.pool, source)
 	if err != nil {
 		return nil, err
 	}
-	if err := def.Validate(spec.ValidateOptions{HandlerExists: e.HandlerExists, WorkspaceExists: e.WorkspaceExists, HandlerRules: e.HandlerRules}); err != nil {
-		return nil, err
+	out := &Published{Namespace: def.Namespace, Name: def.Name, Unsupported: def.Unsupported(), Warnings: def.Warnings()}
+	err = e.inTx(ctx, func(tx pgx.Tx) error {
+		out.Version, err = e.store(ctx, tx, def, source, specJSON, by, "", "")
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("publish %s/%s: %w", def.Namespace, def.Name, err)
 	}
-	// Every reference must resolve now, so that a run cannot fail later for a missing one.
+	return out, nil
+}
+
+// prepare reads and checks a definition that is about to be stored. It
+// returns the first thing that is wrong, as publishing always has.
+func (e *Engine) prepare(ctx context.Context, q querier, source []byte) (*spec.Definition, []byte, error) {
+	def, err := spec.Parse(source)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := def.Validate(e.validateOptions()); err != nil {
+		return nil, nil, err
+	}
+	if errs := e.references(ctx, q, def, nil); len(errs) > 0 {
+		return nil, nil, errs[0]
+	}
+	specJSON, err := json.Marshal(def)
+	return def, specJSON, err
+}
+
+func (e *Engine) validateOptions() spec.ValidateOptions {
+	return spec.ValidateOptions{HandlerExists: e.HandlerExists, WorkspaceExists: e.WorkspaceExists, HandlerRules: e.HandlerRules}
+}
+
+// references finds everything the definition names that does not exist: a
+// template, a connection, a tool, a schema that does not compile. Every
+// reference must resolve before a version is stored, so that a run cannot fail
+// later for a missing one. own holds the template references a draft supplies
+// itself, which are not yet published.
+func (e *Engine) references(ctx context.Context, q querier, def *spec.Definition, own map[string]bool) []error {
+	var errs []error
+	template := func(step, ref string) {
+		if own[ref] {
+			return
+		}
+		// A reference that is not pinned is already reported by the definition's own rules.
+		if _, _, ok := spec.TemplateRef(ref); !ok {
+			return
+		}
+		if _, err := e.loadTemplate(ctx, q, e.workspace, ref); err != nil {
+			errs = append(errs, fmt.Errorf("step %s: %w", step, err))
+		}
+	}
 	for _, s := range def.Steps {
 		switch s.Kind {
 		case spec.KindDecide:
-			if _, err := e.loadTemplate(ctx, e.pool, e.workspace, s.Template); err != nil {
-				return nil, fmt.Errorf("step %s: %w", s.ID, err)
-			}
+			template(s.ID, s.Template)
 		case spec.KindAI:
-			if _, err := e.loadTemplate(ctx, e.pool, e.workspace, s.Prompt); err != nil {
-				return nil, fmt.Errorf("step %s: %w", s.ID, err)
-			}
+			template(s.ID, s.Prompt)
 		case spec.KindExternal:
 			// A step that only waits for an event names no connection.
 			if s.Connection == "" {
 				continue
 			}
-			if _, err := e.endpoint(ctx, e.pool, e.workspace, s.Connection); err != nil {
-				return nil, fmt.Errorf("step %s: %w", s.ID, err)
+			if _, err := e.endpoint(ctx, q, e.workspace, s.Connection); err != nil {
+				errs = append(errs, fmt.Errorf("step %s: %w", s.ID, err))
 			}
 		}
 	}
 	for i, h := range def.Hooks {
-		if _, err := e.endpoint(ctx, e.pool, e.workspace, h.Connection); err != nil {
-			return nil, fmt.Errorf("hooks[%d]: %w", i, err)
+		if _, err := e.endpoint(ctx, q, e.workspace, h.Connection); err != nil {
+			errs = append(errs, fmt.Errorf("hooks[%d]: %w", i, err))
 		}
 	}
 	for _, s := range def.Steps {
@@ -353,58 +419,60 @@ func (e *Engine) Publish(ctx context.Context, source []byte, by string) (*Publis
 			if f.Step != "" {
 				continue // files an earlier step produced, not fetched from anywhere
 			}
-			if _, err := e.endpoint(ctx, e.pool, e.workspace, f.Connection); err != nil {
-				return nil, fmt.Errorf("step %s: files: %w", s.ID, err)
+			if _, err := e.endpoint(ctx, q, e.workspace, f.Connection); err != nil {
+				errs = append(errs, fmt.Errorf("step %s: files: %w", s.ID, err))
 			}
 		}
-		if s.Output != nil {
+		if s.Output != nil && len(s.Output.Schema) > 0 {
 			if _, err := compileSchema(s.Output.Schema); err != nil {
-				return nil, fmt.Errorf("step %s: output schema: %w", s.ID, err)
+				errs = append(errs, fmt.Errorf("step %s: output schema: %w", s.ID, err))
 			}
 		}
 	}
-	if err := e.checkTools(ctx, def); err != nil {
-		return nil, err
-	}
-	specJSON, err := json.Marshal(def)
-	if err != nil {
-		return nil, err
-	}
+	return append(errs, e.toolErrors(ctx, def)...)
+}
 
-	out := &Published{Namespace: def.Namespace, Name: def.Name, Unsupported: def.Unsupported(), Warnings: def.Warnings()}
-	err = e.inTx(ctx, func(tx pgx.Tx) error {
-		var defID, versionID string
-		err := tx.QueryRow(ctx, `
-			INSERT INTO definitions (workspace_id, namespace, name) VALUES ($1::uuid, $2, $3)
-			ON CONFLICT (workspace_id, namespace, name) DO UPDATE SET name = EXCLUDED.name
-			RETURNING id::text`, e.workspace, def.Namespace, def.Name).Scan(&defID)
-		if err != nil {
-			return err
-		}
-		err = tx.QueryRow(ctx, `
-			INSERT INTO definition_versions (definition_id, version, source, spec, spec_hash, contract_version, published_by)
-			SELECT $1::uuid, COALESCE(MAX(version), 0) + 1, $2, $3::jsonb, $4, $5, $6
-			FROM definition_versions WHERE definition_id = $1::uuid
-			RETURNING id::text, version`,
-			defID, string(source), string(specJSON), hashHex(specJSON), def.Weir, by).Scan(&versionID, &out.Version)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `
-			INSERT INTO aliases (definition_id, name, version_id, updated_by) VALUES ($1::uuid, 'live', $2::uuid, $3)
-			ON CONFLICT (definition_id, name)
-			DO UPDATE SET version_id = EXCLUDED.version_id, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-			defID, versionID, by)
-		if err != nil {
-			return err
-		}
-		// The live version's schedules replace whatever was there before.
-		return setSchedules(ctx, tx, defID, def)
-	})
+// lockDefinition makes sure a workflow's row exists and holds it until the
+// transaction ends, so that only one publish of the workflow happens at a
+// time. Whatever is read after it sees every version already published.
+func lockDefinition(ctx context.Context, tx pgx.Tx, workspace, namespace, name string) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `
+		INSERT INTO definitions (workspace_id, namespace, name) VALUES ($1::uuid, $2, $3)
+		ON CONFLICT (workspace_id, namespace, name) DO UPDATE SET name = EXCLUDED.name
+		RETURNING id::text`, workspace, namespace, name).Scan(&id)
+	return id, err
+}
+
+// store writes a checked definition as the next version of its workflow and
+// moves "live" to it. draft and via are set when the version comes from a
+// draft: the draft's id, and how it was published.
+func (e *Engine) store(ctx context.Context, tx pgx.Tx, def *spec.Definition, source, specJSON []byte, by, draft, via string) (int, error) {
+	var versionID string
+	var version int
+	defID, err := lockDefinition(ctx, tx, e.workspace, def.Namespace, def.Name)
 	if err != nil {
-		return nil, fmt.Errorf("publish %s/%s: %w", def.Namespace, def.Name, err)
+		return 0, err
 	}
-	return out, nil
+	err = tx.QueryRow(ctx, `
+		INSERT INTO definition_versions (definition_id, version, source, spec, spec_hash, contract_version, published_by, draft_id, published_via)
+		SELECT $1::uuid, COALESCE(MAX(version), 0) + 1, $2, $3::jsonb, $4, $5, $6, NULLIF($7, '')::uuid, NULLIF($8, '')
+		FROM definition_versions WHERE definition_id = $1::uuid
+		RETURNING id::text, version`,
+		defID, string(source), string(specJSON), hashHex(specJSON), def.Weir, by, draft, via).Scan(&versionID, &version)
+	if err != nil {
+		return 0, err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO aliases (definition_id, name, version_id, updated_by) VALUES ($1::uuid, 'live', $2::uuid, $3)
+		ON CONFLICT (definition_id, name)
+		DO UPDATE SET version_id = EXCLUDED.version_id, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+		defID, versionID, by)
+	if err != nil {
+		return 0, err
+	}
+	// The live version's schedules replace whatever was there before.
+	return version, setSchedules(ctx, tx, defID, def)
 }
 
 // --- starting a run ----------------------------------------------------------------

@@ -14,10 +14,21 @@ import (
 
 // The roles a key can hold. Each includes the ones before it.
 const (
-	RoleReader = "reader" // may read
-	RoleWriter = "writer" // may also publish, start, decide, resume and cancel
-	RoleAdmin  = "admin"  // may also manage the workspace's keys
+	RoleReader   = "reader"   // may read
+	RoleProposer = "proposer" // may also save a draft, and discard one it saved
+	RoleWriter   = "writer"   // may also publish, start, decide, resume and cancel
+	RoleAdmin    = "admin"    // may also manage the workspace's keys
 )
+
+// roleRank orders the roles.
+var roleRank = map[string]int{RoleReader: 1, RoleProposer: 2, RoleWriter: 3, RoleAdmin: 4}
+
+// RoleAllows reports whether a key with the role have may do what needs the
+// role need. A role that is not one of the four allows nothing, and nothing
+// allows it.
+func RoleAllows(have, need string) bool {
+	return roleRank[need] > 0 && roleRank[have] >= roleRank[need]
+}
 
 // ErrBadKey means a key is unknown or has been revoked.
 var ErrBadKey = errors.New("the API key is not valid")
@@ -31,7 +42,9 @@ type Key struct {
 	Role      string `json:"role"`
 	// ActAs lets the key name the person it is acting for. An application
 	// that has its own sign-in holds a key like this, and passes on who its
-	// user is. A key without it always acts as itself.
+	// user is. A key without it always acts as itself. Whatever such a key
+	// says is believed: a proposer's key with it can name any person, and so
+	// can close a draft as the person who saved it.
 	ActAs      bool       `json:"act_as"`
 	CreatedBy  string     `json:"created_by"`
 	CreatedAt  time.Time  `json:"created_at"`
@@ -52,9 +65,9 @@ func hashKey(secret string) []byte {
 // is not stored and cannot be shown again.
 func (e *Engine) CreateKey(ctx context.Context, name, role string, actAs bool, by string) (secret string, key *Key, err error) {
 	switch role {
-	case RoleReader, RoleWriter, RoleAdmin:
+	case RoleReader, RoleProposer, RoleWriter, RoleAdmin:
 	default:
-		return "", nil, fmt.Errorf("a key's role is reader, writer or admin, not %q", role)
+		return "", nil, fmt.Errorf("a key's role is reader, proposer, writer or admin, not %q", role)
 	}
 	if name == "" {
 		return "", nil, errors.New("a key needs a name")

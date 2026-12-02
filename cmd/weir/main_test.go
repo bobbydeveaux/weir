@@ -288,3 +288,16 @@ func TestAnAgentRefusesPermissionsItDoesNotKnow(t *testing.T) {
 		}
 	}
 }
+
+func TestWhatAChatAssistantMayDoIsOnDraftsOrOff(t *testing.T) {
+	for _, ok := range []string{"", "on", "drafts", "off"} {
+		if err := mcpMode(ok); err != nil {
+			t.Errorf("WEIR_MCP=%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"yes", "true", "ON", "read"} {
+		if err := mcpMode(bad); err == nil || !strings.Contains(err.Error(), "WEIR_MCP") {
+			t.Errorf("WEIR_MCP=%q was accepted, or the error does not name the setting: %v", bad, err)
+		}
+	}
+}
