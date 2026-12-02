@@ -95,7 +95,7 @@ func (e *Engine) Check(ctx context.Context, source []byte, prompts []DraftPrompt
 func (e *Engine) check(ctx context.Context, q querier, source []byte, prompts []DraftPrompt) (*spec.Definition, []DraftPrompt, *Checked, error) {
 	out := &Checked{Problems: []string{}, Warnings: []string{}, Unsupported: []string{}}
 	if err := spec.WellFormed(source); err != nil {
-		return nil, nil, nil, fmt.Errorf("%w: %v", ErrNotYAML, err)
+		return nil, nil, nil, fmt.Errorf("%w: %w", ErrNotYAML, err)
 	}
 	def, err := spec.Parse(source)
 	if err != nil {

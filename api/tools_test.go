@@ -170,7 +170,9 @@ func TestAnAgentReachesOnlyTheToolsItsStepLists(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		io.Copy(io.Discard, resp.Body)
+		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+			t.Fatal(err)
+		}
 		resp.Body.Close()
 		return resp.StatusCode
 	}
@@ -205,7 +207,7 @@ func TestTheHTTPToolsGoThroughANamedConnection(t *testing.T) {
 	eng, reg, _ := toolSetup(ctx, t)
 	orders := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"path": "`+r.URL.Path+`"}`)
+		_, _ = io.WriteString(w, `{"path": "`+r.URL.Path+`"}`)
 	}))
 	defer orders.Close()
 	if err := eng.PutConnection(ctx, "orders", orders.URL, engine.Auth{}); err != nil {

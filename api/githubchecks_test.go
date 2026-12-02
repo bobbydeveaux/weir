@@ -206,7 +206,7 @@ type checksBench struct {
 	gh  *fakeChecks
 }
 
-func newChecksBench(t *testing.T, ctx context.Context) *checksBench {
+func newChecksBench(ctx context.Context, t *testing.T) *checksBench {
 	eng, err := engine.New(ctx, testdb.New(ctx, t))
 	if err != nil {
 		t.Fatal(err)
@@ -288,7 +288,7 @@ func (b *checksBench) checks(input string) (checked, engine.RunView) {
 func TestAHandlerWaitsForAPullRequestsChecks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	b := newChecksBench(t, ctx)
+	b := newChecksBench(ctx, t)
 	gh := b.gh
 	set := func(change func()) {
 		gh.mu.Lock()
@@ -435,7 +435,7 @@ func TestAHandlerWaitsForAPullRequestsChecks(t *testing.T) {
 func TestPublishingChecksAStepThatWaitsOrMerges(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	b := newChecksBench(t, ctx)
+	b := newChecksBench(ctx, t)
 	refused := func(what, source, want string) {
 		t.Helper()
 		if _, err := b.eng.Publish(ctx, []byte(source), "test"); err == nil || !strings.Contains(err.Error(), want) {
@@ -477,7 +477,7 @@ type merged struct {
 func TestAHandlerMergesAPullRequestWhoseChecksPassed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	b := newChecksBench(t, ctx)
+	b := newChecksBench(ctx, t)
 	gh := b.gh
 	merge := func(name, input string) merged {
 		t.Helper()
@@ -590,7 +590,7 @@ steps:
 func TestARuleStopsALoopAndAHandlerAsksToBeRunAgain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	b := newChecksBench(t, ctx)
+	b := newChecksBench(ctx, t)
 	// A handler that is ready the third time it is run, for each visit.
 	var mu sync.Mutex
 	runs, never := map[string]int{}, false
