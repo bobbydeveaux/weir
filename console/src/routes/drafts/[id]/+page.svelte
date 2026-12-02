@@ -131,6 +131,8 @@
 					<dd>{#each named.connections as c (c)}<code class="mono chip">{c}</code>{:else}<span class="muted">None: it calls nothing outside Weir</span>{/each}</dd>
 					<dt>Agent tools</dt>
 					<dd>{#each named.tools as t (t)}<code class="mono chip">{t}</code>{:else}<span class="muted">None</span>{/each}</dd>
+					<dt>Shell hosts</dt>
+					<dd>{#each named.shell_hosts as h (h)}<code class="mono chip">{h}</code>{:else}<span class="muted">None: no agent's shell reaches the network</span>{/each}</dd>
 					<dt>Prompts</dt>
 					<dd>
 						{#each named.prompts as p (p)}

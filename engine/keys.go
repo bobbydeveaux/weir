@@ -24,9 +24,10 @@ const (
 var roleRank = map[string]int{RoleReader: 1, RoleProposer: 2, RoleWriter: 3, RoleAdmin: 4}
 
 // RoleAllows reports whether a key with the role have may do what needs the
-// role need. A role that is not one of the four allows nothing.
+// role need. A role that is not one of the four allows nothing, and nothing
+// allows it.
 func RoleAllows(have, need string) bool {
-	return roleRank[have] > 0 && roleRank[have] >= roleRank[need]
+	return roleRank[need] > 0 && roleRank[have] >= roleRank[need]
 }
 
 // ErrBadKey means a key is unknown or has been revoked.

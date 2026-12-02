@@ -29,7 +29,7 @@ A request to `/mcp` SHALL need what any API request needs: a key, or the sign-in
 - **THEN** `globex` is shown none
 
 ### Requirement: /mcp does not answer a web page that is not the console
-A request to `/mcp` that carries an `Origin` header SHALL be answered 403 unless the origin is that of the console named in `WEIR_CONSOLE_URL`. A request with no `Origin`, which is what an assistant that is not a web page sends, SHALL be answered as usual. Arguments that are not what a tool's schema asks for SHALL be answered as a tool error saying so.
+A request to `/mcp` that carries an `Origin` header SHALL be answered 403 unless the origin is that of the console named in `WEIR_CONSOLE_URL`. A request with no `Origin`, which is what an assistant that is not a web page sends, SHALL be answered as usual. With no `WEIR_CONSOLE_URL`, every request that carries an `Origin` SHALL be refused.
 
 #### Scenario: A page on another site
 - **WHEN** a request to `/mcp` carries `Origin: https://elsewhere.example.com`
@@ -38,6 +38,13 @@ A request to `/mcp` that carries an `Origin` header SHALL be answered 403 unless
 #### Scenario: An assistant
 - **WHEN** a request to `/mcp` carries no `Origin`
 - **THEN** it is answered
+
+### Requirement: A tool says when its arguments cannot be read
+Arguments that are not what a tool's schema asks for SHALL be answered as a tool error saying so, and the tool MUST NOT run with them left out.
+
+#### Scenario: A number for an id
+- **WHEN** `weir_get_draft` is called with `{"id": 7}`
+- **THEN** the result is an error saying the arguments could not be read
 
 ### Requirement: The tools write workflows and do nothing else
 `/mcp` SHALL offer exactly these tools: `weir_contract`, `weir_catalogue`, `weir_get_workflow`, `weir_get_template`, `weir_check_draft`, `weir_save_draft`, `weir_list_drafts`, `weir_get_draft`, `weir_publish_draft` and `weir_discard_draft`. No tool SHALL start a run, decide a task, or make or change a connection or a key.

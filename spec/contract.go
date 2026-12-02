@@ -277,7 +277,8 @@ func contractGaps() []string {
 // Uses is what a workflow names outside itself: what a reviewer needs to see
 // before publishing it.
 type Uses struct {
-	// Handlers are the functions its steps run, and run to undo a step.
+	// Handlers are the functions its steps run, run to undo a step, and run
+	// to fill an agent's working directory.
 	Handlers []string `json:"handlers"`
 	// Connections are the third parties it calls, tells, or fetches files from.
 	Connections []string `json:"connections"`
@@ -285,13 +286,15 @@ type Uses struct {
 	Prompts []string `json:"prompts"`
 	// Tools are what its agents may call.
 	Tools []string `json:"tools"`
+	// ShellHosts are the hosts its agents' shells may connect to.
+	ShellHosts []string `json:"shell_hosts"`
 }
 
 // Uses lists what the definition names, each list sorted and without repeats.
 // It is read from the parsed definition, so it finds a name however the YAML
 // was written.
 func (d *Definition) Uses() Uses {
-	sets := [4]map[string]bool{{}, {}, {}, {}}
+	sets := [5]map[string]bool{{}, {}, {}, {}, {}}
 	add := func(i int, names ...string) {
 		for _, n := range names {
 			if n != "" {
@@ -305,6 +308,12 @@ func (d *Definition) Uses() Uses {
 		add(2, s.Prompt, s.Template)
 		for _, f := range s.Files {
 			add(1, f.Connection)
+		}
+		if s.Workspace != nil {
+			add(0, s.Workspace.Handler)
+		}
+		if s.Shell != nil {
+			add(4, s.Shell.Hosts...)
 		}
 		if s.Tools != nil {
 			add(3, s.Tools.Read...)
@@ -323,5 +332,5 @@ func (d *Definition) Uses() Uses {
 		sort.Strings(out)
 		return out
 	}
-	return Uses{Handlers: list(0), Connections: list(1), Prompts: list(2), Tools: list(3)}
+	return Uses{Handlers: list(0), Connections: list(1), Prompts: list(2), Tools: list(3), ShellHosts: list(4)}
 }

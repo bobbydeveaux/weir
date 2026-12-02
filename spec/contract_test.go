@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -57,5 +58,52 @@ func TestTheContractsExampleIsValid(t *testing.T) {
 	}
 	if !strings.Contains(Contract(), Example()) {
 		t.Error("the contract does not hold the example")
+	}
+}
+
+func TestUsesListsEverythingADefinitionReaches(t *testing.T) {
+	def, err := Parse([]byte(`
+weir: "0.1"
+namespace: support
+name: fix
+steps:
+  - id: label
+    kind: decide
+    template: label@2
+    labels: [bug, other]
+  - id: fix
+    kind: ai
+    prompt: fix@1
+    tools: { read: [tracker.search], write: [tracker.comment], approve: [tracker.close] }
+    files:
+      - { connection: store, path: /spec.pdf, name: spec.pdf }
+    workspace: { handler: github.checkout }
+    shell: { hosts: [proxy.golang.org, "*.githubusercontent.com"] }
+  - { id: file, kind: deterministic, "handler": demo.file, compensate: demo.unfile }
+  - id: tell
+    kind: external
+    connection: tracker
+    call: { path: /done }
+    resume: none
+hooks:
+  - { "connection": pager, path: /done, on: [run.failed] }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := def.Uses()
+	want := Uses{
+		Handlers:    []string{"demo.file", "demo.unfile", "github.checkout"},
+		Connections: []string{"pager", "store", "tracker"},
+		Prompts:     []string{"fix@1", "label@2"},
+		Tools:       []string{"tracker.close", "tracker.comment", "tracker.search"},
+		ShellHosts:  []string{"*.githubusercontent.com", "proxy.golang.org"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Uses() = %+v\nwant     %+v", got, want)
+	}
+	// Nothing named is an empty list, not a missing one.
+	if none := (&Definition{}).Uses(); none.Handlers == nil || none.ShellHosts == nil {
+		t.Errorf("a definition that names nothing = %+v, want empty lists", none)
 	}
 }

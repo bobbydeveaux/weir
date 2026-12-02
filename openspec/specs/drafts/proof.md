@@ -11,4 +11,4 @@ Which test proves each requirement. `make spec` checks that every requirement is
 | A person publishes a draft | `api/drafts_test.go:TestAPersonPublishesADraft` |
 | A stale draft is not published | `api/drafts_test.go:TestAStaleDraftIsNotPublished`, `api/drafts_test.go:TestADraftPublishedAtTheSameMomentAsSomethingElseIsStale` |
 | Drafts are listed, read and discarded | `api/drafts_test.go:TestDraftsAreListedReadAndDiscarded` |
-| A draft says what its workflow names | `api/drafts_test.go:TestADraftSaysWhatItsWorkflowNames` |
+| A draft says what its workflow names | `api/drafts_test.go:TestADraftSaysWhatItsWorkflowNames`, `spec/contract_test.go:TestUsesListsEverythingADefinitionReaches` |

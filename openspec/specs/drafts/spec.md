@@ -116,8 +116,12 @@ A draft SHALL record the live version of its workflow when it was saved, or that
 - **AND** publishing it is answered 409
 
 ### Requirement: A draft says what its workflow names
-`GET /v1/drafts/{id}` SHALL list, as `uses`, the handlers, connections, prompts and agent tools the workflow names. They MUST be read from the parsed definition and not from its text, so that a name is listed however the YAML spells it.
+`GET /v1/drafts/{id}` SHALL list, as `uses`, the handlers, connections, prompts and agent tools the workflow names, and the hosts its agents' shells may reach. The handlers SHALL include one that fills an agent's working directory. They MUST be read from the parsed definition and not from its text, so that a name is listed however the YAML spells it.
 
 #### Scenario: A connection written in flow style
 - **WHEN** a draft's hook is written `{ "connection": tracker, path: /done, on: [run.succeeded] }` and the draft is read
 - **THEN** `uses.connections` lists `tracker`
+
+#### Scenario: An agent with a working directory and a shell
+- **WHEN** a draft's `ai` step has `workspace: { handler: github.checkout }` and `shell: { hosts: [proxy.golang.org] }`
+- **THEN** `uses.handlers` lists `github.checkout` and `uses.shell_hosts` lists `proxy.golang.org`

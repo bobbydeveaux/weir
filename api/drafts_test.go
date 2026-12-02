@@ -639,7 +639,8 @@ hooks:
 	id := b.save(t, b.proposer, draft(flow, "file things and tell the tracker", nil))
 	_, read := b.call(t, b.reader, "GET", "/v1/drafts/"+id, "", "")
 	uses, _ := read["uses"].(map[string]any)
-	if fmt.Sprint(uses["handlers"]) != "[demo.file]" || fmt.Sprint(uses["connections"]) != "[tracker]" || fmt.Sprint(uses["prompts"]) != "[]" {
+	if fmt.Sprint(uses["handlers"]) != "[demo.file]" || fmt.Sprint(uses["connections"]) != "[tracker]" || fmt.Sprint(uses["prompts"]) != "[]" ||
+		fmt.Sprint(uses["tools"]) != "[]" || fmt.Sprint(uses["shell_hosts"]) != "[]" {
 		t.Errorf("the draft says it uses %v", uses)
 	}
 }

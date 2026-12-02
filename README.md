@@ -93,7 +93,7 @@ To make one real call through the Claude command line: `WEIR_TEST_CLAUDE=1 go te
 | `WEIR_DATABASE_URL` | Postgres connection string | required, unless the database is given in parts |
 | `WEIR_HTTP_ADDR` | Address the API listens on | `:8080` |
 | `WEIR_PUBLIC_URL` | Address third parties use to reach the API | `http://localhost` plus the port |
-| `WEIR_CONSOLE_URL` | Address people open the console at, for the link to a draft's review page | `WEIR_PUBLIC_URL` when this server serves the console, otherwise none |
+| `WEIR_CONSOLE_URL` | Address people open the console at, for the link to a draft's review page. It is also the only web page `/mcp` answers: with none set, `/mcp` refuses every request from a browser page | `WEIR_PUBLIC_URL` when this server serves the console, otherwise none |
 | `WEIR_MCP` | What a chat assistant may do at `/mcp`: `on` (whatever its key's role allows), `drafts` (the same, but nothing is published) or `off` | `on` |
 | `WEIR_RUNNER` | How `ai` and `decide` steps run: `cli` or `fake`. `api` is accepted as a name and refused when the server starts: it is not built | `cli` |
 | `WEIR_TYPESAFE_KEY` | API key for Jev. When set, `decide` steps use Jev unless they name another provider | none |
@@ -241,7 +241,7 @@ curl -X POST $WEIR/v1/drafts/5b0c…/publish -H "Authorization: Bearer $WRITER_K
 - **Two publishes never cross.** A draft is refused as out of date if the workflow, or a prompt it adds, is published by someone else first, even at the same moment.
 - `GET /v1/drafts` lists them, newest first, and `?state=open` narrows the list. `GET /v1/drafts/{id}` returns one with its YAML.
 
-The console lists drafts under **Drafts**. A draft's page shows what was asked for, any warning, the handlers, connections, prompts and agent tools the workflow names (read by the server from the parsed YAML, and returned as `uses`), what it adds and removes against the live version, and each new prompt. Publish and Discard are on that page. `review_url` is its address.
+The console lists drafts under **Drafts**. A draft's page shows what was asked for, any warning, the handlers, connections, prompts, agent tools and shell hosts the workflow names (read by the server from the parsed YAML, and returned as `uses`), what it adds and removes against the live version, and each new prompt. Publish and Discard are on that page. `review_url` is its address.
 
 ### Writing a workflow from chat
 
