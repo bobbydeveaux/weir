@@ -188,3 +188,76 @@ func TestAnIDTokenSignsInAsTheServerWithNoSecret(t *testing.T) {
 		t.Errorf("the platform was asked %v, want once, for https://app.example.com", asked)
 	}
 }
+
+// TestCheckSaysWhatIsWrongWithAnAuth pins which fault Check reports, word for
+// word, when an auth has more than one.
+func TestCheckSaysWhatIsWrongWithAnAuth(t *testing.T) {
+	const (
+		noKind   = "auth has a secret, a header, a user name or an app but no kind: set kind to bearer, header, basic or github-app"
+		noHeader = `auth of kind header needs the header's name, such as "X-Api-Key"`
+		noUser   = "auth of kind basic needs a user name, with no colon in it"
+		noApp    = "auth of kind github-app needs app: the App's client id or App id, from its settings page on GitHub"
+		noSecret = "auth of kind id-token takes no secret: the server signs in as itself"
+		badRef   = `a secret is named as env:NAME or file:name, not ""`
+	)
+	for _, tc := range []struct {
+		auth Auth
+		want string // "" when the auth is well formed
+	}{
+		{Auth{}, ""},
+		{Auth{Kind: None}, ""},
+		{Auth{Secret: "env:KEY"}, noKind},
+		{Auth{Header: "X-Api-Key"}, noKind},
+		{Auth{Username: "weir"}, noKind},
+		{Auth{App: "Iv1abc"}, noKind},
+		{Auth{Kind: None, Secret: "env:KEY"}, noKind},
+		{Auth{Kind: None, App: "Iv1abc"}, noKind},
+
+		{Auth{Kind: Bearer, Secret: "env:KEY"}, ""},
+		{Auth{Kind: Bearer, Secret: "file:github-token"}, ""},
+		// Fields another kind uses are not looked at.
+		{Auth{Kind: Bearer, Secret: "env:KEY", Header: "Host", Username: "a:b", App: "!"}, ""},
+		{Auth{Kind: Bearer}, badRef},
+		{Auth{Kind: Bearer, Secret: "vault:x"}, `a secret is named as env:NAME or file:name, not "vault:x"`},
+		{Auth{Kind: Bearer, Secret: "env:lower"}, "env:lower: the name must be capitals, digits and single underscores, such as GITHUB_TOKEN"},
+		{Auth{Kind: Bearer, Secret: "file:../key"}, "file:../key: the name must be a plain file name with no directory, such as github-token"},
+
+		{Auth{Kind: Header, Secret: "env:KEY", Header: "X-Api-Key"}, ""},
+		{Auth{Kind: Header, Secret: "env:KEY"}, noHeader},
+		{Auth{Kind: Header, Secret: "env:KEY", Header: "X Api Key"}, noHeader},
+		{Auth{Kind: Header, Header: "9"}, noHeader}, // the header is checked before the secret
+		{Auth{Kind: Header, Secret: "env:KEY", Header: "Host"}, "auth may not use the Host header"},
+		{Auth{Kind: Header, Secret: "env:KEY", Header: "content-type"}, "auth may not use the content-type header"},
+		{Auth{Kind: Header, Secret: "env:KEY", Header: "Content-Length"}, "auth may not use the Content-Length header"},
+		{Auth{Kind: Header, Header: "IDEMPOTENCY-KEY"}, "auth may not use the IDEMPOTENCY-KEY header"},
+		{Auth{Kind: Header, Header: "X-Api-Key"}, badRef},
+
+		{Auth{Kind: Basic, Secret: "env:KEY", Username: "weir"}, ""},
+		{Auth{Kind: Basic, Secret: "env:KEY"}, noUser},
+		{Auth{Kind: Basic, Username: "a:b"}, noUser}, // the user name is checked before the secret
+		{Auth{Kind: Basic, Username: "weir"}, badRef},
+
+		{Auth{Kind: GitHubApp, Secret: "file:app.pem", App: "Iv1abc"}, ""},
+		{Auth{Kind: GitHubApp, Secret: "file:app.pem"}, noApp},
+		{Auth{Kind: GitHubApp, App: "not an app"}, noApp}, // the app is checked before the secret
+		{Auth{Kind: GitHubApp, App: strings.Repeat("a", 65), Secret: "file:app.pem"}, noApp},
+		{Auth{Kind: GitHubApp, App: "Iv1abc"}, badRef},
+
+		{Auth{Kind: IDToken}, ""},
+		{Auth{Kind: IDToken, Secret: "env:KEY"}, noSecret},
+		{Auth{Kind: IDToken, Header: "X-Api-Key"}, noSecret},
+		{Auth{Kind: IDToken, Username: "weir"}, noSecret},
+		{Auth{Kind: IDToken, App: "Iv1abc"}, noSecret},
+
+		{Auth{Kind: "magic", Secret: "env:KEY"}, `auth kind "magic" is not one of none, bearer, header, basic, github-app, id-token`},
+		{Auth{Kind: "Bearer", Secret: "env:KEY"}, `auth kind "Bearer" is not one of none, bearer, header, basic, github-app, id-token`},
+	} {
+		err := tc.auth.Check()
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%+v: Check() = %v, want no error", tc.auth, err)
+		case tc.want != "" && (err == nil || err.Error() != tc.want):
+			t.Errorf("%+v: Check() = %v, want %q", tc.auth, err, tc.want)
+		}
+	}
+}
